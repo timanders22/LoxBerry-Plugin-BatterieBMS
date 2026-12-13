@@ -4111,6 +4111,10 @@ function bm_zwang_ueberall_aufheben()
  * Rueckgabe je Punkt: array(ts, soc, pbat, uzdiff, tmax, soh, zyklen). Die
  * ersten drei Stellen sind absichtlich unveraendert, damit bm_soc_svg()
  * weiterlaeuft.
+ *
+ * 0.9.59 (Issue #6): dahinter niedrigste, mittlere und hoechste Zelle in mV
+ * (Stellen 7 bis 9) und die Drift je Turm (Stelle 10, Turm => mV, leer bei
+ * einem Turm). Dateien ohne diese Spalten liefern null bzw. ein leeres Feld.
  */
 function bm_verlauf_lesen($nummer, $tag = '')
 {
@@ -4131,12 +4135,181 @@ function bm_verlauf_lesen($nummer, $tag = '')
             $z = function ($i) use ($c) {
                 return (isset($c[$i]) && $c[$i] !== '') ? (float) $c[$i] : null;
             };
+            $tuerme = array();
+            for ($i = 10; $i < count($c) && $i < 10 + BM_TUERME_HOECHSTENS; $i++) {
+                $tuerme[$i - 9] = $z($i);
+            }
             $out[] = array((int) $c[0], (float) $c[1],
                            $z(2) === null ? 0 : $z(2),
-                           $z(3), $z(4), $z(5), $z(6));
+                           $z(3), $z(4), $z(5), $z(6),
+                           $z(7), $z(8), $z(9), $tuerme);
         }
     }
     return $out;
+}
+
+/** 0.9.59: alle Messpunkte von $von bis $bis (Unixzeit) aus den Tagesdateien, nach Zeit geordnet. */
+function bm_verlauf_spanne($nummer, $von, $bis)
+{
+    $von = (int) $von;
+    $bis = (int) $bis;
+    $out = array();
+    if ($bis < $von) {
+        return $out;
+    }
+    $tag = mktime(0, 0, 0, (int) date('n', $von), (int) date('j', $von), (int) date('Y', $von));
+    for ($i = 0; $i < 400 && $tag <= $bis; $i++) {
+        foreach (bm_verlauf_lesen($nummer, date('Ymd', $tag)) as $pt) {
+            if ($pt[0] >= $von && $pt[0] <= $bis) {
+                $out[] = $pt;
+            }
+        }
+        $tag = mktime(0, 0, 0, (int) date('n', $tag), (int) date('j', $tag) + 1, (int) date('Y', $tag));
+    }
+    usort($out, function ($a, $b) {
+        return $a[0] - $b[0];
+    });
+    return $out;
+}
+
+/**
+ * 0.9.59 (Issue #6): Kennwerte aller Zellen eines Speichers fuer Verlauf und Speicheransicht.
+ *
+ * $module und $tuerme wie im Abbild. Ab $turmzahl 2 gehoert ein Modul zu dem Turm, in dessen von/bis es liegt
+ * (0, wenn kein Turm es nennt); sonst zu Turm 1. Eine Zelle mit 0 mV oder ohne Zahl zaehlt nicht. Bei
+ * Gleichstand gilt die erste Zelle in Modul- und Zellreihenfolge, wie bei UZMINMOD/UZMINZELLE.
+ */
+function bm_zellen_kennwerte($module, $tuerme = array(), $turmzahl = 0)
+{
+    $aus = array('n' => 0, 'min' => null, 'max' => null, 'mittel' => null, 'drift' => null,
+                 'min_ort' => null, 'max_ort' => null, 'module' => array(), 'tuerme' => array(),
+                 'zellen_hoechstens' => 0, 'mehrere' => (int) $turmzahl >= 2);
+    if (!is_array($module)) {
+        return $aus;
+    }
+    $tuerme = is_array($tuerme) ? $tuerme : array();
+    $nummern = array();
+    foreach ($module as $m => $md) {
+        if ((int) $m >= 1 && is_array($md)) {
+            $nummern[(int) $m] = $md;
+        }
+    }
+    ksort($nummern);
+    $summe = 0.0;
+    foreach ($nummern as $m => $md) {
+        $zellen = array();
+        foreach ((isset($md['zellen']) && is_array($md['zellen'])) ? $md['zellen'] : array() as $z => $mv) {
+            if ((int) $z >= 1 && is_numeric($mv) && $mv > 0) {
+                $zellen[(int) $z] = $mv + 0;
+            }
+        }
+        ksort($zellen);
+        $turm = 1;
+        if ($aus['mehrere']) {
+            $turm = 0;
+            foreach ($tuerme as $t => $td) {
+                if (is_array($td) && isset($td['von'], $td['bis']) && $m >= (int) $td['von'] && $m <= (int) $td['bis']) {
+                    $turm = (int) $t;
+                    break;
+                }
+            }
+        }
+        $temp = function ($k) use ($md) {
+            return (isset($md[$k]) && is_numeric($md[$k])) ? $md[$k] + 0 : null;
+        };
+        $e = array('nr' => $m, 'turm' => $turm, 'zellen' => $zellen, 'n' => count($zellen),
+                   'min' => null, 'max' => null, 'spanne' => null, 'mittel' => null,
+                   'min_zelle' => null, 'max_zelle' => null, 'tmin' => $temp('tmin'), 'tmax' => $temp('tmax'));
+        if (!isset($aus['tuerme'][$turm])) {
+            $aus['tuerme'][$turm] = array('n' => 0, 'min' => null, 'max' => null, 'summe' => 0.0,
+                                          'mittel' => null, 'drift' => null, 'module' => array());
+        }
+        $aus['tuerme'][$turm]['module'][] = $m;
+        foreach ($zellen as $z => $mv) {
+            if ($e['min'] === null || $mv < $e['min']) {
+                $e['min'] = $mv;
+                $e['min_zelle'] = $z;
+            }
+            if ($e['max'] === null || $mv > $e['max']) {
+                $e['max'] = $mv;
+                $e['max_zelle'] = $z;
+            }
+            if ($aus['min'] === null || $mv < $aus['min']) {
+                $aus['min'] = $mv;
+                $aus['min_ort'] = array($turm, $m, $z);
+            }
+            if ($aus['max'] === null || $mv > $aus['max']) {
+                $aus['max'] = $mv;
+                $aus['max_ort'] = array($turm, $m, $z);
+            }
+            $tw = &$aus['tuerme'][$turm];
+            $tw['n']++;
+            $tw['summe'] += $mv;
+            $tw['min'] = ($tw['min'] === null) ? $mv : min($tw['min'], $mv);
+            $tw['max'] = ($tw['max'] === null) ? $mv : max($tw['max'], $mv);
+            unset($tw);
+            $summe += $mv;
+            $aus['n']++;
+            $aus['zellen_hoechstens'] = max($aus['zellen_hoechstens'], $z);
+        }
+        if ($zellen) {
+            $e['spanne'] = $e['max'] - $e['min'];
+            $e['mittel'] = array_sum($zellen) / count($zellen);
+        }
+        $aus['module'][$m] = $e;
+    }
+    ksort($aus['tuerme']);
+    foreach ($aus['tuerme'] as $t => $tw) {
+        if ($tw['n'] > 0) {
+            $aus['tuerme'][$t]['mittel'] = $tw['summe'] / $tw['n'];
+            $aus['tuerme'][$t]['drift'] = $tw['max'] - $tw['min'];
+        }
+        unset($aus['tuerme'][$t]['summe']);
+    }
+    if ($aus['n'] > 0) {
+        $aus['mittel'] = $summe / $aus['n'];
+        $aus['drift'] = $aus['max'] - $aus['min'];
+    }
+    return $aus;
+}
+
+/**
+ * 0.9.59: eine Zeile der Tagesdatei. Die ersten sieben Spalten wie bis 0.9.58; dahinter niedrigste, mittlere
+ * und hoechste Zelle in mV (ohne Zelldaten niedrigste und hoechste aus UZMIN/UZMAX des Geraets, die mittlere
+ * leer) und ab zwei Tuermen die Drift je Turm (tuerme[T]['uzdiff'], dieselbe Zahl, nach der die Warnschwelle
+ * urteilt). Ein fehlender Wert bleibt leer.
+ */
+function bm_verlauf_zeile(array $e, $ts)
+{
+    $sp = function ($w) {
+        return ($w === null || $w === '') ? '' : $w;
+    };
+    $f = function ($k) use ($e) {
+        return array_key_exists($k, $e) ? $e[$k] : null;
+    };
+    $tz = isset($e['tuerme_n']) ? (int) $e['tuerme_n'] : 0;
+    $kw = bm_zellen_kennwerte(isset($e['module']) ? $e['module'] : array(), array(), 0);
+    $min = $kw['min'];
+    $max = $kw['max'];
+    if ($min === null && is_numeric($f('UZMIN')) && $f('UZMIN') > 0) {
+        $min = (int) round($f('UZMIN') * 1000);
+    }
+    if ($max === null && is_numeric($f('UZMAX')) && $f('UZMAX') > 0) {
+        $max = (int) round($f('UZMAX') * 1000);
+    }
+    $zeile = (int) $ts . ';' . $f('SOC') . ';'
+        . $sp($f('PBAT')) . ';' . $sp($f('UZDIFF')) . ';' . $sp($f('TMAX')) . ';'
+        . $sp($f('SOH')) . ';' . $sp($f('ZYKLEN')) . ';'
+        . $sp($min) . ';' . ($kw['mittel'] === null ? '' : number_format($kw['mittel'], 1, '.', '')) . ';'
+        . $sp($max);
+    if ($tz >= 2) {
+        for ($t = 1; $t <= min($tz, BM_TUERME_HOECHSTENS); $t++) {
+            $d = (isset($e['tuerme'][$t]['uzdiff']) && is_numeric($e['tuerme'][$t]['uzdiff']))
+                ? (int) $e['tuerme'][$t]['uzdiff'] : '';
+            $zeile .= ';' . $d;
+        }
+    }
+    return $zeile . "\n";
 }
 
 /** Welche Tage liegen fuer diesen Speicher vor? Neueste zuerst. */

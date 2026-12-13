@@ -1733,13 +1733,9 @@ function bm_verlauf_schreiben($nr, array $e)
      * hoechste Temperatur, Gesundheitszustand, Zyklen. Die ersten drei stehen
      * unveraendert an ihrer Stelle, damit aeltere Dateien und das
      * Tagesdiagramm weiterlaufen. Ein fehlender Wert bleibt LEER - eine 0
-     * waere hier eine stille Falschaussage ueber eine Messreihe. */
-    $sp = function ($w) {
-        return ($w === null || $w === '') ? '' : $w;
-    };
-    @file_put_contents($datei, time() . ';' . $e['SOC'] . ';'
-        . $sp($e['PBAT']) . ';' . $sp($e['UZDIFF']) . ';' . $sp($e['TMAX']) . ';'
-        . $sp($e['SOH']) . ';' . $sp($e['ZYKLEN']) . "\n", FILE_APPEND);
+     * waere hier eine stille Falschaussage ueber eine Messreihe.
+     * 0.9.59: Zellwerte und Drift je Turm dahinter, bm_verlauf_zeile(). */
+    @file_put_contents($datei, bm_verlauf_zeile($e, time()), FILE_APPEND);
 
     // Alte Tagesdateien wegraeumen
     $tage = max(1, min(365, (int) $cfg['verlauf_tage']));

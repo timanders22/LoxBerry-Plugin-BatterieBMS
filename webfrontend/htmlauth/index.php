@@ -46,6 +46,7 @@ if (!$bm_gefunden) {
     exit;
 }
 require_once __DIR__ . '/bm_test.php';
+require_once __DIR__ . '/bm_ansicht.php';
 
 $bm_p = bm_paths();
 if ($bm_p['home'] !== '' && is_file($bm_p['home'] . '/libs/phplib/loxberry_system.php')) {
@@ -1228,11 +1229,11 @@ bm_lade_melden($bm_lade); ?>
 <span class="sm-mono"><?= bm_e($bm_w['profil']) ?></span>)
 &middot; <?= bm_e(bm_t('ALLG.SOC')) ?> <b><?= $bm_w['SOC'] === null ? '&ndash;' : bm_e($bm_w['SOC']) . ' %' ?></b>
 &middot; <?= bm_e(bm_t('ALLG.SOH')) ?> <b><?= $bm_w['SOH'] === null ? '&ndash;' : bm_e($bm_w['SOH']) . ' %' ?></b>
-&middot; <?= bm_e(bm_t('ALLG.LEISTUNG')) ?> <?= $bm_w['PBAT'] === null ? '&ndash;' : bm_e($bm_w['PBAT']) . ' W' ?>
-&middot; <?= bm_e(bm_t('ALLG.DRIFT')) ?> <?= $bm_w['UZDIFF'] === null ? '&ndash;' : bm_e($bm_w['UZDIFF']) . ' mV' ?>
+&middot; <?= bm_e(bm_t('ALLG.LEISTUNG')) ?> <?= $bm_w['PBAT'] === null ? '&ndash;' : bm_e($bm_w['PBAT']) . ' W' ?>&#32;
+&middot; <?= bm_e(bm_t('ALLG.DRIFT')) ?> <?= $bm_w['UZDIFF'] === null ? '&ndash;' : bm_e($bm_w['UZDIFF']) . ' mV' ?>&#32;
 &middot; <?= bm_e(bm_t('ALLG.ZYKLEN')) ?> <?= $bm_w['ZYKLEN'] === null ? '&ndash;' : bm_e($bm_w['ZYKLEN']) ?>
 <?php if ($bm_w['sollwert'] !== '') { ?>
-&middot; <span class="sm-an"><?= bm_e(bm_t('ALLG.ZWANG')) ?> <?= bm_e($bm_w['sollwert']) ?>
+&middot; <span class="sm-an"><?= bm_e(bm_t('ALLG.ZWANG')) ?> <?= bm_e($bm_w['sollwert']) ?>&#32;
 (<?= (int) $bm_w['sollwert_alter'] ?> s)</span>
 <?php } ?>
 <?php
@@ -1251,6 +1252,7 @@ $bm_vtag = (isset($_GET['vtag']) && preg_match('/^[0-9]{8}$/', (string) $_GET['v
 <?php } ?>
 <?php } ?>
 </div>
+<div class="sm-hilfe"><a href="index.php?form=test#bm-ansicht-<?= (int) $bm_nr ?>"><?= bm_e(bm_t('ANSICHT.LINK')) ?></a></div>
 <?php if ($bm_w['sollwert'] !== '' && !empty($bm_w['sollwert_quelle'])) { ?>
 <div class="sm-hilfe"><?= sprintf(bm_e(bm_t('ALLG.SOLLQUELLE')), bm_e($bm_w['sollwert_quelle'])) ?></div>
 <?php } ?>
@@ -2291,6 +2293,21 @@ $bm_wue = bm_wache_uebersicht(); ?>
 <?php } ?>
 </table></div>
 <?php } ?>
+
+<?php /* 0.9.59 (Issue #6): Speicheransicht, bm_ansicht.php. */
+list($bm_az, $bm_az_hinweis) = bm_ansicht_zeitraum(isset($_GET['zeitraum']) ? $_GET['zeitraum'] : null,
+    (int) $bm_cfg['verlauf_tage']); ?>
+<h2 id="bm-ansicht"><?= bm_e(bm_t('ANSICHT.H_TITEL')) ?></h2>
+<p class="sm-hilfe"><?= bm_e(bm_t('ANSICHT.EINLEITUNG')) ?></p>
+<?php if ($bm_az_hinweis !== '') { ?>
+<div class="sm-warnung"><?= bm_e($bm_az_hinweis) ?></div>
+<?php } ?>
+<?php if (!$bm_werte) { ?>
+<p class="sm-hilfe"><?= bm_e(bm_t('ANSICHT.KEIN_ABBILD')) ?></p>
+<?php } ?>
+<?php foreach ($bm_werte as $bm_nr => $bm_w) {
+    echo bm_ansicht_html((int) $bm_nr, is_array($bm_w) ? $bm_w : array(), $bm_cfg, $bm_az);
+} ?>
 
 <?php foreach ($bm_werte as $bm_nr => $bm_w) {
     if (empty($bm_w['module'])) { continue; } ?>

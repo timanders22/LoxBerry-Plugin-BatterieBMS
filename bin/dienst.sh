@@ -110,7 +110,7 @@ fi
 # Die Gegenprobe steht VOR jedem Schreiben: liegt dieses Skript nicht im
 # bin-Ordner des Plugins UND gibt es das Plugin unter dieser Wurzel nicht,
 # kommt der Aufruf aus einem ausgepackten Archiv oder einem Pruefordner.
-# Dann wird abgebrochen - ein Schutz faellt geschlossen aus (CLAUDE.md 4).
+# Dann wird abgebrochen - ein Schutz faellt geschlossen aus (Hausregeln 4).
 LBH_R=$(readlink -f "$LBHOMEDIR" 2>/dev/null)
 if [ "$SELF" != "$LBH_R/bin/plugins/$PNAME" ] \
    && [ ! -d "$LBHOMEDIR/config/plugins/$PNAME" ]; then
@@ -382,7 +382,7 @@ laeuft() {
 #                                 -> sie gilt NICHT; eine abgebrochene
 #                                 Installation darf den Dienst nicht fuer
 #                                 immer stilllegen
-#   keine lesbare Uhr             -> sie gilt (geschlossen, CLAUDE.md 4)
+#   keine lesbare Uhr             -> sie gilt (geschlossen, Hausregeln 4)
 #   BM_START_TROTZ_MARKE=1        -> Ausnahme fuer postinstall.sh selbst
 #
 # Die Ausnahme reicht als Umgebungsvariable auch durch den Abstieg ueber

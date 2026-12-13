@@ -53,7 +53,7 @@ function bm_pruefungen()
     /* Laeuft gerade eine Aktualisierung? Solange die Marke gilt, startet kein
      * Weg den Dienst - weder der Minutentakt noch die Knoepfe im Reiter
      * Einstellungen. Ohne diese Zeile gaebe es die Regel, aber nichts, was sie
-     * sichtbar macht (CLAUDE.md 6). Drei Ausgaenge, drei Saetze; eine
+     * sichtbar macht (Hausregeln 6). Drei Ausgaenge, drei Saetze; eine
      * liegengebliebene Marke ist ein Kreuz, die laufende Aktualisierung nur
      * ein Hinweis. */
     list($bm_mk_liegt, $bm_mk_gilt, $bm_mk_alter) = bm_upgrade_marke();
