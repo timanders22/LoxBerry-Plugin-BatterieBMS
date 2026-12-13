@@ -1180,6 +1180,10 @@ function bm_vorgaben()
         'ausgleich_watt'      => 0,      // Ladeleistung - Pflicht
         'ausgleich_max_min'   => 240,    // Hoechstdauer in Minuten
         'ausgleich_abstand_tage' => 7,   // fruehestens wieder nach
+        /* 0.9.60: Speicheransicht ohne Anmeldung (ansicht.php), ab Werk aus; eigenes Token, erzeugt in
+         * bm_config_speichern(), sobald der Schluessel in der Datei fehlt. */
+        'ansicht_ein'         => 0,
+        'ansicht_token'       => '',
     );
 }
 
@@ -1265,6 +1269,7 @@ function bm_wert_pruefen($schluessel, $wert)
         case 'endpunkt_ein':
         case 'spotladen_ein':
         case 'ausgleich_ein':
+        case 'ansicht_ein':
             return in_array((string) $wert, array('0', '1'), true)
                 ? '' : sprintf(bm_t('EINST.FEHLER_ZAHL'), $schluessel);
         case 'mitschnitt_bis':
@@ -1296,6 +1301,12 @@ function bm_wert_pruefen($schluessel, $wert)
             }
             return ($wert === '' || bm_token_gueltig($wert))
                 ? '' : bm_t('EINST.FEHLER_TOKEN_MUSTER');
+        case 'ansicht_token':
+            if (!is_string($wert)) {
+                return bm_t('ANSICHTSEITE.FEHLER_TOKEN_LISTE');
+            }
+            return ($wert === '' || bm_token_gueltig($wert))
+                ? '' : bm_t('ANSICHTSEITE.FEHLER_TOKEN_MUSTER');
         case 'wache_ein':
         case 'wache_sperren_ein':
         case 'wache_lb_melden':
@@ -1572,7 +1583,7 @@ function bm_eingabe_felder($form)
                               'spotladen_watt', 'ausgleich_start_mv', 'ausgleich_rueck_mv', 'ausgleich_watt',
                               'ausgleich_max_min', 'ausgleich_abstand_tage'),
             'haken'  => array('steuerung_ein', 'evcc_ein', 'wache_ein', 'wache_lb_melden',
-                              'wache_sperren_ein', 'spotladen_ein', 'ausgleich_ein'),
+                              'wache_sperren_ein', 'spotladen_ein', 'ausgleich_ein', 'ansicht_ein'),
             'zeilen' => array('g_name', 'g_profil', 'g_ip', 'g_port', 'g_unit', 'g_dev', 'g_baud',
                               'g_nennkapaz', 'g_max_laden', 'g_max_entladen', 'g_vorzeichen',
                               'g_schreiben', 'g_tuerme')),
@@ -1962,7 +1973,7 @@ function bm_lade_roh()
 function bm_lade_b($maskiert = true)
 {
     $b = bm_sicherung_beschreibung();
-    $b['geheim'] = array_map(function ($n) { return 'tts.' . $n; }, ansage_geheim());
+    $b['geheim'] = array_merge($b['geheim'], array_map(function ($n) { return 'tts.' . $n; }, ansage_geheim()));
     $b['e'] = $maskiert ? 'bm_e' : function ($s) { return (string) $s; };
     return $b;
 }
@@ -2099,6 +2110,14 @@ function bm_config_speichern($cfg, $lade_behalten = true)
      * liest bm_config(), aendert einen Teil und schreibt hier ganz zurueck. Nicht beim Zurueckspielen und nicht beim
      * Knopf "Angezeigte Werte uebernehmen" ($lade_behalten = false). */
     if ($lade_behalten && is_array($cfg)) { $cfg = bm_lade_behalten($cfg); }
+    /* 0.9.60: das Ansichtstoken entsteht einmal - beim ersten Schreiben, das den Schluessel in die Datei bringt
+     * (Regeln/05: array_key_exists, nicht empty). Steht er dort, auch leer, bleibt er, wie er ist. */
+    if (is_array($cfg) && !bm_nur_lesen() && (!isset($cfg['ansicht_token']) || $cfg['ansicht_token'] === '')) {
+        $bm_ar = bm_lade_roh();
+        if (!is_array($bm_ar) || !array_key_exists('ansicht_token', $bm_ar)) {
+            $cfg['ansicht_token'] = bm_token_erzeugen();
+        }
+    }
     // Die Konfiguration enthaelt das Aktionstoken - deshalb 0600, nicht 0644.
     if (!bm_json_schreiben($p['config'], $cfg, 0600)) {
         return false;
@@ -2324,6 +2343,7 @@ function bm_sicherung_beschreibung()
         'umbenennen' => array('_profile' => 'profile'),
         'nie_aus_datei' => array('ansage_token_herkunft', 'ansage_aus_datei'),
         'teile' => array('profile' => 'bm_sicherung_profile_lesen'),
+        'geheim' => array('ansicht_token'),     // 0.9.60
         'pruefen' => function ($k, $w) {
             $g = bm_wert_pruefen((string) $k, $w);
             /* 0.9.57: kein Praefix auf einem gemeinsamen Bereich unter haus/ (Regeln/07) - wie im Formular. */
@@ -7308,48 +7328,12 @@ function bm_selbsttest_endpunkt($aktion = 'status')
     $p = bm_paths();
     $url = 'http://' . bm_webhost_lokal() . '/plugins/' . $p['plugin'] . '/index.php?token='
          . rawurlencode(bm_token()) . '&aktion=' . rawurlencode($aktion);
-    $text = '';
-    $code = 0;
-    if (function_exists('curl_init')) {
-        $ch = curl_init($url);
-        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-        curl_setopt($ch, CURLOPT_TIMEOUT, 8);
-        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 4);
-        curl_setopt($ch, CURLOPT_FOLLOWLOCATION, false);
-        $text = (string) curl_exec($ch);
-        $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        $fehler = curl_error($ch);
-        // C11: curl_close() tut seit PHP 8.0 nichts mehr und ist in 8.5
-        // verfallen; nur noch unter 7.x rufen.
-        if (PHP_VERSION_ID < 80000) {
-            curl_close($ch);
-        }
-        if ($code === 0) {
-            return array(-1, 0, $fehler !== '' ? $fehler : bm_t('TEST.A_EP_KEINE_ANTWORT'), $url);
-        }
-    } elseif (ini_get('allow_url_fopen')) {
-        $ctx = stream_context_create(array('http' => array('timeout' => 8,
-            'ignore_errors' => true, 'follow_location' => 0)));
-        $text = (string) @file_get_contents($url, false, $ctx);
-        $code = 0;
-        /* C11: die vordefinierte Variable der Antwortkopfzeilen ist in PHP 8.5
-         * verfallen (php8.5 -l meldete es fuer diese Stelle). Ab 8.4 gibt es
-         * http_get_last_response_headers(); darunter wird die Variable ueber
-         * get_defined_vars() gelesen, ohne ihren Namen im Quelltext zu
-         * nennen. Ausgewertet wird wie bisher die erste Zeile. */
-        $bm_kopf = function_exists('http_get_last_response_headers')
-            ? http_get_last_response_headers()
-            : (isset(get_defined_vars()['http_response_header'])
-               ? get_defined_vars()['http_response_header'] : null);
-        if (is_array($bm_kopf) && isset($bm_kopf[0])
-            && preg_match('#HTTP/\S+\s+(\d{3})#', (string) $bm_kopf[0], $m)) {
-            $code = (int) $m[1];
-        }
-        if ($code === 0) {
-            return array(-1, 0, bm_t('TEST.A_EP_KEINE_ANTWORT'), $url);
-        }
-    } else {
+    list($code, $text, $fehler) = bm_http_lokal_holen($url);
+    if ($code === -1) {
         return array(-1, 0, bm_t('TEST.A_EP_NICHT_MESSBAR'), $url);
+    }
+    if ($code === 0) {
+        return array(-1, 0, $fehler !== '' ? $fehler : bm_t('TEST.A_EP_KEINE_ANTWORT'), $url);
     }
     $erste = trim(strtok($text, "\n"));
     $gut = ($code === 200) && (strpos($erste, 'BMS;') === 0 || strpos($erste, 'LISTE;') === 0
@@ -7366,6 +7350,112 @@ function bm_selbsttest_endpunkt($aktion = 'status')
         $gut = true;
     }
     return array($gut ? 1 : 0, $code, $erste !== '' ? $erste : bm_t('TEST.A_EP_LEER'), $url);
+}
+
+/**
+ * Ein GET an den eigenen Webserver (seit 0.9.60 eine Stelle fuer den Endpunkt und die Speicheransicht).
+ * Rueckgabe array(code, text, fehler): code -1 = nicht messbar (weder curl noch allow_url_fopen), 0 = keine Antwort.
+ */
+function bm_http_lokal_holen($url, $zeit = 8)
+{
+    $text = '';
+    $code = 0;
+    $zeit = max(1, (int) $zeit);
+    if (function_exists('curl_init')) {
+        $ch = curl_init($url);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_TIMEOUT, $zeit);
+        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, min(4, $zeit));
+        curl_setopt($ch, CURLOPT_FOLLOWLOCATION, false);
+        $text = (string) curl_exec($ch);
+        $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $fehler = curl_error($ch);
+        // C11: curl_close() tut seit PHP 8.0 nichts mehr und ist in 8.5
+        // verfallen; nur noch unter 7.x rufen.
+        if (PHP_VERSION_ID < 80000) {
+            curl_close($ch);
+        }
+        return array($code, $text, (string) $fehler);
+    } elseif (ini_get('allow_url_fopen')) {
+        $ctx = stream_context_create(array('http' => array('timeout' => $zeit,
+            'ignore_errors' => true, 'follow_location' => 0)));
+        $text = (string) @file_get_contents($url, false, $ctx);
+        $code = 0;
+        /* C11: die vordefinierte Variable der Antwortkopfzeilen ist in PHP 8.5
+         * verfallen (php8.5 -l meldete es fuer diese Stelle). Ab 8.4 gibt es
+         * http_get_last_response_headers(); darunter wird die Variable ueber
+         * get_defined_vars() gelesen, ohne ihren Namen im Quelltext zu
+         * nennen. Ausgewertet wird wie bisher die erste Zeile. */
+        $bm_kopf = function_exists('http_get_last_response_headers')
+            ? http_get_last_response_headers()
+            : (isset(get_defined_vars()['http_response_header'])
+               ? get_defined_vars()['http_response_header'] : null);
+        if (is_array($bm_kopf) && isset($bm_kopf[0])
+            && preg_match('#HTTP/\S+\s+(\d{3})#', (string) $bm_kopf[0], $m)) {
+            $code = (int) $m[1];
+        }
+        return array($code, $text, '');
+    }
+    return array(-1, '', '');
+}
+
+/**
+ * 0.9.60: Das Ansichtstoken fuer die Oberflaeche. Fehlt der Schluessel in der Datei, entsteht es hier einmal unter
+ * derselben Sperre wie das Aktionstoken (bm_config_speichern() wuerfelt es); steht er dort, auch leer, bleibt er.
+ */
+function bm_ansicht_token()
+{
+    $cfg = bm_config();
+    $roh = bm_lade_roh();
+    if (!bm_nur_lesen() && is_array($roh) && !array_key_exists('ansicht_token', $roh)) {
+        $p = bm_paths();
+        $fp = @fopen($p['datadir'] . '/token.lock', 'c+');
+        if ($fp !== false) {
+            if (@flock($fp, LOCK_EX)) {
+                $roh = bm_lade_roh();
+                if (is_array($roh) && !array_key_exists('ansicht_token', $roh)) {
+                    bm_config_speichern(bm_config());
+                }
+                @flock($fp, LOCK_UN);
+            }
+            fclose($fp);
+        }
+        $cfg = bm_config();
+    }
+    return (isset($cfg['ansicht_token']) && is_string($cfg['ansicht_token'])) ? $cfg['ansicht_token'] : '';
+}
+
+/** 0.9.60: Ist die Speicheransicht ohne Anmeldung eingeschaltet? Nur 1 oder "1" (geschlossen). */
+function bm_ansicht_an(array $cfg)
+{
+    return isset($cfg['ansicht_ein']) && ($cfg['ansicht_ein'] === 1 || $cfg['ansicht_ein'] === '1');
+}
+
+/**
+ * 0.9.60: Selbstpruefung der Speicheransicht ohne Anmeldung ueber HTTP am eigenen Geraet. Rueckgabe
+ * array(stand, text): stand 1 = mit Token 200 samt Kennung, ohne Token 403, kein Token im Rumpf; 0 = falsch;
+ * -1 = nicht feststellbar. Der zweite Abruf nur, wenn der erste eine Antwort bekam.
+ */
+function bm_selbsttest_ansicht($token)
+{
+    $p = bm_paths();
+    $basis = 'http://' . bm_webhost_lokal() . '/plugins/' . $p['plugin'] . '/ansicht.php';
+    list($c1, $t1, $f1) = bm_http_lokal_holen($basis . '?token=' . rawurlencode($token) . '&aktualisieren=0', 3);
+    if ($c1 <= 0) {
+        return array(-1, $c1 === -1 ? bm_t('TEST.A_EP_NICHT_MESSBAR') : ($f1 !== '' ? $f1 : bm_t('TEST.A_EP_KEINE_ANTWORT')));
+    }
+    list($c2, $t2) = bm_http_lokal_holen($basis, 3);
+    $cfg = bm_config();
+    $verraet = false;
+    foreach (array($token, is_string($cfg['aktionstoken']) ? $cfg['aktionstoken'] : '') as $g) {
+        if ($g !== '' && (strpos($t1, $g) !== false || strpos($t2, $g) !== false)) {
+            $verraet = true;
+        }
+    }
+    $kennung = strpos($t1, 'data-bm-ansicht="1"') !== false;
+    $gut = ($c1 === 200 && $kennung && $c2 === 403 && !$verraet);
+    return array($gut ? 1 : 0, sprintf(bm_t('ANSICHTSEITE.T_ERGEBNIS'), $c1,
+        bm_t($kennung ? 'ALLG.JA' : 'ALLG.NEIN'), $c2, bm_t($verraet ? 'ALLG.JA' : 'ALLG.NEIN')));
 }
 
 /* ==================================================================
@@ -7790,8 +7880,15 @@ function bm_hostname()
  *   Archiv:      <pluginwurzel>/templates/lang
  * ================================================================== */
 
-function bm_sprache()
+function bm_sprache($bm_fest = null)
 {
+    static $bm_gesetzt = null;
+    if ($bm_fest === 'de' || $bm_fest === 'en') {
+        $bm_gesetzt = $bm_fest;
+    }
+    if ($bm_gesetzt !== null) {
+        return $bm_gesetzt;
+    }
     $sprache = 'de';
     if (class_exists('LBSystem', false) && method_exists('LBSystem', 'lblanguage')) {
         $sprache = LBSystem::lblanguage();
@@ -7802,9 +7899,17 @@ function bm_sprache()
     return in_array($sprache, array('de', 'en'), true) ? $sprache : 'en';
 }
 
-function bm_t($schluessel)
+function bm_t($schluessel, $bm_sp = null)
 {
-    static $texte = null;
+    static $bm_alle = array();
+    static $bm_erste = null;
+    if ($bm_sp !== 'de' && $bm_sp !== 'en') {
+        if ($bm_erste === null) {
+            $bm_erste = bm_sprache();
+        }
+        $bm_sp = $bm_erste;
+    }
+    $texte = isset($bm_alle[$bm_sp]) ? $bm_alle[$bm_sp] : null;
     if ($texte === null) {
         /* Installiert die Sprachdateien der Anlage, sonst NUR die eigenen.
          * Bis 0.9.27 wurde der Installationspfad auch ohne Wurzel gebildet und
@@ -7823,7 +7928,7 @@ function bm_t($schluessel)
         if ($pfad === '') {
             $pfad = dirname(dirname(dirname(__FILE__))) . '/templates/lang';
         }
-        $texte = @parse_ini_file($pfad . '/language_' . bm_sprache() . '.ini', true, INI_SCANNER_RAW);
+        $texte = @parse_ini_file($pfad . '/language_' . $bm_sp . '.ini', true, INI_SCANNER_RAW);
         if (!is_array($texte)) {
             $texte = array();
         }
@@ -7842,6 +7947,7 @@ function bm_t($schluessel)
                 $texte[$ab][$s] = trim((string) $w, '"');
             }
         }
+        $bm_alle[$bm_sp] = $texte;
     }
     $teile = array_pad(explode('.', $schluessel, 2), 2, '');
     return isset($texte[$teile[0]][$teile[1]]) ? $texte[$teile[0]][$teile[1]] : $schluessel;
@@ -8144,7 +8250,8 @@ function bm_sicherung_spaete_schluessel()
         'spotladen_watt',
         'ausgleich_ein', 'ausgleich_start_mv', 'ausgleich_rueck_mv', 'ausgleich_watt', 'ausgleich_max_min',
         'ausgleich_abstand_tage',
-        'tts', 'ansage_regeln', 'ansage_haken');
+        'tts', 'ansage_regeln', 'ansage_haken',
+        'ansicht_ein', 'ansicht_token');
 }
 
 /** Die Haken der 0.9.38 (0/1). */

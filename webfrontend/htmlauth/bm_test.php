@@ -480,6 +480,20 @@ function bm_pruefungen()
         : ($ep_stand === 0 ? sprintf(bm_t('TEST.A_EP_FALSCH'), (int) $ep_code, bm_e($ep_text))
                            : bm_e($ep_text)));
 
+    /* 0.9.60: Speicheransicht ohne Anmeldung - mit Token 200, ohne 403, kein Token im Rumpf. */
+    $bm_at = isset($cfg['ansicht_token']) && is_string($cfg['ansicht_token']) ? $cfg['ansicht_token'] : '';
+    if (!bm_ansicht_an($cfg)) {
+        $zeilen[] = bm_pruefzeile(-1, bm_t('ANSICHTSEITE.T_FRAGE'), bm_t('ANSICHTSEITE.T_ENTFAELLT'));
+    } elseif (!bm_token_gueltig($bm_at)) {
+        $zeilen[] = bm_pruefzeile(0, bm_t('ANSICHTSEITE.T_FRAGE'), bm_t('ANSICHTSEITE.T_KEIN_TOKEN'));
+    } else {
+        list($bm_as, $bm_atext) = bm_selbsttest_ansicht($bm_at);
+        $zeilen[] = bm_pruefzeile($bm_as, bm_t('ANSICHTSEITE.T_FRAGE'), bm_e($bm_atext));
+    }
+    if ($bm_at !== '' && isset($cfg['aktionstoken']) && $bm_at === $cfg['aktionstoken']) {
+        $zeilen[] = bm_pruefzeile(0, bm_t('ANSICHTSEITE.T_FRAGE_GLEICH'), bm_t('ANSICHTSEITE.T_GLEICH'));
+    }
+
     /* Liegt an einem Speicher etwas an? (B20) */
     $alarme = array();
     foreach ($werte as $nr => $w) {

@@ -4,8 +4,13 @@
  *
  * Kopfzahlen, Zellbild, Spannungsfenster je Modul, Verlauf und Tabelle aller Module eines Speichers, als SVG und
  * HTML aus dem Abbild (loxone.json) und den Tagesdateien des Verlaufs. Liest nur, schreibt nichts, fragt den
- * Speicher nicht.
+ * Speicher nicht. Seit 0.9.60 unter webfrontend/html/, weil auch ansicht.php (ohne Anmeldung) sie braucht.
  */
+
+if (isset($_SERVER['SCRIPT_FILENAME']) && @realpath((string) $_SERVER['SCRIPT_FILENAME']) === __FILE__) {
+    http_response_code(403);
+    exit;
+}
 
 define('BM_ANSICHT_LUECKE', 900);
 
@@ -512,7 +517,7 @@ function bm_ansicht_linien_svg(array $reihen, $von, $bis, array $opt)
     return $svg . '</svg>';
 }
 
-function bm_ansicht_zeitwahl($nr, $zeitraum, $tage)
+function bm_ansicht_zeitwahl($nr, $zeitraum, $tage, $offen = false)
 {
     $teile = array();
     foreach (bm_ansicht_zeitraeume() as $k => $z) {
@@ -522,6 +527,8 @@ function bm_ansicht_zeitwahl($nr, $zeitraum, $tage)
                 . bm_e($text) . '</span>';
         } elseif ($k === $zeitraum) {
             $teile[] = '<b>' . bm_e($text) . '</b>';
+        } elseif ($offen) {
+            $teile[] = bm_e($text);
         } else {
             $teile[] = '<a href="index.php?form=test&amp;zeitraum=' . bm_e($k) . '#bm-ansicht-' . (int) $nr . '">'
                 . bm_e($text) . '</a>';
@@ -530,7 +537,7 @@ function bm_ansicht_zeitwahl($nr, $zeitraum, $tage)
     return '<div class="sm-hilfe">' . bm_e(bm_t('ANSICHT.ZEITRAUM')) . ' ' . implode(' &middot; ', $teile) . '</div>';
 }
 
-function bm_ansicht_verlauf_html($nr, array $e, array $cfg, $zeitraum)
+function bm_ansicht_verlauf_html($nr, array $e, array $cfg, $zeitraum, $offen = false)
 {
     $alle = bm_ansicht_zeitraeume();
     $bis = time();
@@ -559,7 +566,7 @@ function bm_ansicht_verlauf_html($nr, array $e, array $cfg, $zeitraum)
         $schwellen[] = array((int) $cfg['ausgleich_start_mv'], '#546e7a',
             sprintf(bm_t('ANSICHT.L_AUSGLEICH'), (int) $cfg['ausgleich_start_mv']));
     }
-    $h = bm_ansicht_zeitwahl($nr, $zeitraum, isset($cfg['verlauf_tage']) ? (int) $cfg['verlauf_tage'] : 1);
+    $h = bm_ansicht_zeitwahl($nr, $zeitraum, isset($cfg['verlauf_tage']) ? (int) $cfg['verlauf_tage'] : 1, $offen);
     $h .= '<p style="margin:10px 0 2px;"><b>' . bm_e(bm_t('ANSICHT.V_DRIFT')) . '</b></p>';
     $h .= bm_ansicht_linien_svg($drift, $von, $bis, array('einheit' => 'mV', 'schwellen' => $schwellen, 'ab_null' => 1));
     if ($tz >= 2) {
@@ -627,8 +634,9 @@ function bm_ansicht_tabelle(array $kw)
     return $h . '</table></div>';
 }
 
-/** Die ganze Ansicht eines Speichers. */
-function bm_ansicht_html($nr, array $e, array $cfg, $zeitraum)
+/** Die ganze Ansicht eines Speichers. $offen (ansicht.php ohne Anmeldung): keine Verweise, kein Fehlertext des
+ *  Abrufs - er kann Adresse und Port des Geraets nennen. */
+function bm_ansicht_html($nr, array $e, array $cfg, $zeitraum, $offen = false)
 {
     $tz = isset($e['tuerme_n']) ? (int) $e['tuerme_n'] : 0;
     $kw = bm_zellen_kennwerte(isset($e['module']) ? $e['module'] : array(),
@@ -636,7 +644,9 @@ function bm_ansicht_html($nr, array $e, array $cfg, $zeitraum)
     $kann = bm_ansicht_kann_zellen($e);
     $h = '<h3 id="bm-ansicht-' . (int) $nr . '">' . bm_e(isset($e['name']) ? (string) $e['name'] : '')
         . ' (' . bm_e(bm_t('ALLG.SPEICHER_EINZ')) . ' ' . (int) $nr . ')</h3>';
-    if (empty($e['ok']) && isset($e['fehlertext']) && (string) $e['fehlertext'] !== '') {
+    if ($offen && empty($e['ok']) && isset($e['fehlertext']) && (string) $e['fehlertext'] !== '') {
+        $h .= '<div class="sm-warnung">' . bm_e(bm_t('ANSICHTSEITE.ABRUF_FEHLER')) . '</div>';
+    } elseif (empty($e['ok']) && isset($e['fehlertext']) && (string) $e['fehlertext'] !== '') {
         $h .= '<div class="sm-warnung">' . bm_e(sprintf(bm_t('ANSICHT.ABRUF_FEHLER'), (string) $e['fehlertext'])) . '</div>';
     }
     $h .= bm_ansicht_kopf($e, $kw, $cfg, $kann);
@@ -651,7 +661,7 @@ function bm_ansicht_html($nr, array $e, array $cfg, $zeitraum)
             ? sprintf(bm_t('ANSICHT.NOCH_KEINE_ZELLEN'), (int) (isset($cfg['zelltakt']) ? $cfg['zelltakt'] : 300))
             : bm_t('ANSICHT.OHNE_ZELLABFRAGE')) . '</div>';
     }
-    $h .= bm_ansicht_verlauf_html($nr, $e, $cfg, $zeitraum);
+    $h .= bm_ansicht_verlauf_html($nr, $e, $cfg, $zeitraum, $offen);
     if ($kw['n'] > 0) {
         $h .= '<p style="margin:10px 0 2px;"><b>' . bm_e(bm_t('ANSICHT.TABELLE')) . '</b></p>';
         $h .= bm_ansicht_tabelle($kw);

@@ -46,7 +46,7 @@ if (!$bm_gefunden) {
     exit;
 }
 require_once __DIR__ . '/bm_test.php';
-require_once __DIR__ . '/bm_ansicht.php';
+require_once dirname($bm_kandidat) . '/bm_ansicht.php';     // 0.9.60: neben bm_lib.php (auch fuer ansicht.php)
 
 $bm_p = bm_paths();
 if ($bm_p['home'] !== '' && is_file($bm_p['home'] . '/libs/phplib/loxberry_system.php')) {
@@ -626,6 +626,7 @@ if ($bm_post && isset($_POST['speichern'])) {
     // Gruppe 31: die beiden Schreiber aus dem Plugin selbst - ab Werk aus, die Leistung ist Pflicht.
     $bm_cfg['spotladen_ein'] = isset($_POST['spotladen_ein']) ? 1 : 0;
     $bm_cfg['ausgleich_ein'] = isset($_POST['ausgleich_ein']) ? 1 : 0;
+    $bm_cfg['ansicht_ein'] = isset($_POST['ansicht_ein']) ? 1 : 0;     // 0.9.60
     if (!empty($bm_cfg['spotladen_ein']) && (int) $bm_cfg['spotladen_watt'] <= 0) {
         $bm_fehler[] = bm_t('EINST.FEHLER_SPOT_WATT');
         $bm_mark[] = 'spotladen_watt';
@@ -902,6 +903,18 @@ if ($bm_post && isset($_POST['token_neu'])) {
     $bm_tab = 'tab-loxone';
 }
 
+/* ---------------- 0.9.60: neues Ansichtstoken ---------------- */
+if ($bm_post && isset($_POST['ansicht_token_neu'])) {
+    $bm_cfg = bm_config();
+    $bm_cfg['ansicht_token'] = bm_token_erzeugen();
+    if (bm_config_speichern($bm_cfg)) {
+        $bm_meldungen[] = bm_t('ANSICHTSEITE.TOKEN_NEU');
+    } else {
+        $bm_fehler[] = sprintf(bm_t('EINST.FEHLER_SPEICHERN'), $bm_p['config']);
+    }
+    $bm_tab = 'tab-loxone';
+}
+
 /* ---------------- Log leeren ---------------- */
 if ($bm_post && isset($_POST['log_leeren'])) {
     /* O6 (Durchgang 29.09.2026): nur mit Bestaetigungshaken, und der
@@ -1041,6 +1054,8 @@ if (strpos($bm_host, ':') === false && bm_webport() !== 80) {
     $bm_host .= ':' . bm_webport();
 }
 $bm_basis = 'http://' . $bm_host . '/plugins/' . $bm_p['plugin'] . '/index.php';
+$bm_ansicht_token = bm_ansicht_token();     // 0.9.60
+$bm_ansicht_basis = 'http://' . $bm_host . '/plugins/' . $bm_p['plugin'] . '/ansicht.php';
 /* Gruppe 31 (B4d): die letzten 256 KiB rueckwaerts statt der ganzen Datei mit file(). */
 $bm_logzeilen = array();
 if (is_file($bm_p['log'])) {
@@ -1597,6 +1612,15 @@ foreach (array('beide', 'loxone', 'evcc') as $bm_fo) { ?>
 </div>
 <?php } ?>
 <div class="sm-hilfe"><?= bm_t('EINST.H_AUSGLEICH_WERTE') ?></div>
+
+<h2><?= bm_e(bm_t('ANSICHTSEITE.H_EINST')) ?></h2>
+<div class="sm-feld">
+  <label style="display:inline-flex;align-items:center;gap:8px;">
+    <input data-role="none" type="checkbox" name="ansicht_ein" value="1" <?= bm_eingabe('speichern', 'ansicht_ein', bm_ansicht_an($bm_cfg) ? '1' : '0') === '1' ? 'checked' : '' ?><?= bm_markierung('speichern', 'ansicht_ein') ?>>
+    <?= bm_e(bm_t('ANSICHTSEITE.L_EIN')) ?>
+  </label>
+</div>
+<div class="sm-hilfe"><?= bm_t('ANSICHTSEITE.H_EIN') ?></div>
 
 <div class="sm-knopfreihe">
   <button data-role="none" class="sm-btn sm-b-aktion" type="submit"><?= bm_e(bm_t('ALLG.SPEICHERN')) ?></button>
@@ -2241,6 +2265,33 @@ $bm_bl_abschnitte = array(
 <tr><td><span class="sm-mono"><?= bm_e($bm_basis) ?>?token=<?= bm_e($bm_token) ?>&amp;aktion=laden&amp;watt=abc</span></td>
     <td><span class="sm-mono">FEHLER;OK=0;GRUND=PARAMETER</span> (HTTP 400)</td></tr>
 </table>
+</div>
+
+<div class="sm-step" id="bm-ansichtseite"><b><?= bm_e(bm_t('ANSICHTSEITE.S_TITEL')) ?></b><br>
+<?php if (!bm_ansicht_an($bm_cfg)) { ?>
+<div class="sm-warnung"><?= bm_t('ANSICHTSEITE.S_AUS') ?></div>
+<?php } ?>
+<?php if (!bm_token_gueltig($bm_ansicht_token)) { ?>
+<div class="sm-warnung"><?= bm_t('ANSICHTSEITE.S_KEIN_TOKEN') ?></div>
+<?php } ?>
+<?= bm_t('ANSICHTSEITE.S_TEXT') ?>
+<table class="sm-tbl">
+<tr><th><?= bm_e(bm_t('ALLG.EIGENSCHAFT')) ?></th><th><?= bm_e(bm_t('ALLG.WERT')) ?></th></tr>
+<tr><td><?= bm_e(bm_t('ANSICHTSEITE.T_ADRESSE')) ?></td><td><span class="sm-mono"><?= bm_e($bm_ansicht_basis) ?>?token=<?= bm_e($bm_ansicht_token) ?></span></td></tr>
+<tr><td><?= bm_e(bm_t('ANSICHTSEITE.T_BEISPIEL')) ?></td><td><span class="sm-mono"><?= bm_e($bm_ansicht_basis) ?>?token=<?= bm_e($bm_ansicht_token) ?>&amp;nr=1&amp;zeitraum=24h</span></td></tr>
+<tr><td><?= bm_e(bm_t('ANSICHTSEITE.T_OHNE_AKT')) ?></td><td><span class="sm-mono"><?= bm_e($bm_ansicht_basis) ?>?token=<?= bm_e($bm_ansicht_token) ?>&amp;aktualisieren=0</span></td></tr>
+<tr><td><?= bm_e(bm_t('ANSICHTSEITE.T_TOKEN')) ?></td><td><span class="sm-mono"><?= bm_e($bm_ansicht_token) ?></span></td></tr>
+</table>
+<?= bm_t('ANSICHTSEITE.S_PARAMETER') ?>
+<?= bm_t('ANSICHTSEITE.S_BAUSTEIN') ?>
+<?= bm_t('ANSICHTSEITE.S_TOKEN_NEU') ?>
+<div class="sm-knopfreihe">
+  <form action="index.php" method="post">
+    <?php echo bm_fmt(); ?>
+    <input data-role="none" type="hidden" name="activetab" value="tab-loxone">
+    <button data-role="none" class="sm-btn sm-b-aktion" type="submit" name="ansicht_token_neu" value="1"><?= bm_e(bm_t('ANSICHTSEITE.K_TOKEN_NEU')) ?></button>
+  </form>
+</div>
 </div>
 </div>
 
