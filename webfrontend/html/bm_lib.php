@@ -3487,7 +3487,8 @@ function bm_befehl_ablegen($befehl)
     if (!is_dir($ordner) && !@mkdir($ordner, 0775, true) && !is_dir($ordner)) {
         return array(0, sprintf(bm_t('DIENST.ORDNER_WARTESCHLANGE'), $ordner));
     }
-    $kennung = bin2hex(random_bytes(8));
+    $uhr = explode(' ', microtime());
+    $kennung = sprintf('%08x%05x%03x', (int) $uhr[1], min(999999, (int) ((float) $uhr[0] * 1000000)), random_int(0, 4095));
     $datei = $ordner . '/' . $kennung . '.json';
     $tmp = $datei . '.tmp';
     /* C11: die volle Laenge zaehlt, nicht "nicht false". Ein gekuerzt

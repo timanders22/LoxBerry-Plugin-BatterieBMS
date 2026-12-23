@@ -10,6 +10,10 @@ nur so weit, wie der Wechselrichter ihn durchreicht: Ladezustand und Leistung
 ja, die einzelne Zelle so gut wie nie. Wer wissen will, ob eine Zelle abfällt,
 muss das BMS selbst fragen.
 
+## Neu in 0.9.61
+
+- **Behoben – Reihenfolge der Befehle:** Warteten mehrere Befehle gleichzeitig, arbeitete der Dienst sie in zufälliger Reihenfolge ab; aus „aus“ und dann „ein“ konnte „aus“ als letzter Befehl werden. Jetzt gilt die Reihenfolge, in der sie kamen.
+
 ## Neu in 0.9.60
 
 - **Speicheransicht ohne Anmeldung (Auftrag des Hausherrn 13.12.2026), ab Werk aus:** Im Reiter *Einstellungen* schaltet „Speicheransicht ohne Anmeldung anbieten“ die neue Seite `ansicht.php` im unangemeldeten Bereich ein. Sie zeigt dieselbe Speicheransicht wie der Reiter *Test* (derselbe Code, `bm_ansicht.php` liegt dafür jetzt neben `bm_lib.php`) und ist für den Webseitenbaustein der Loxone App gedacht: `http://<loxberry>/plugins/<ordner>/ansicht.php?token=<Ansichtstoken>`, wahlweise mit `&nr=<Speicher>`, `&zeitraum=6h|24h|3t|7t`, `&aktualisieren=0` oder `30` bis `3600` Sekunden (ab Werk 60) und `&lang=de|en`. Die vollständige Adresse samt Token steht im Reiter *Einbindung in Loxone* im neuen Schritt „Speicheransicht in der Loxone App“.
