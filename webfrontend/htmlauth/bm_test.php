@@ -543,6 +543,9 @@ function bm_pruefungen()
                   : sprintf(bm_t('TEST.A_FORMULARE_FEHLT'), count($fm_ohne), $fm_alle,
                             bm_e(implode(', ', $fm_ohne))));
 
+    list($sb_ok, $sb_text) = schaubild_pruefzeile(require __DIR__ . '/schaubild_linie.php');
+    $zeilen[] = bm_pruefzeile($sb_ok ? 1 : 0, bm_t('SCHAUBILD.PRUEFUNG'), bm_e($sb_text));
+
     list($rt_ok, $rt_text) = bm_reiter_abgleich($quelle);
     $zeilen[] = bm_pruefzeile($rt_ok ? 1 : 0, bm_t('TEST.F_REITER'), bm_e($rt_text));
 

@@ -65,9 +65,9 @@ bm_wurzel_suchen() {
     return 1
 }
 BASE="${5:-}"
-if [ -z "$BASE" ] || [ ! -d "$BASE" ]; then
+if [ -z "$BASE" ] || [ ! -f "$BASE/config/system/general.json" ]; then
     if [ -n "${LBHOMEDIR:-}" ] && [ -d "$LBHOMEDIR/config/plugins" ] \
-       && [ -d "$LBHOMEDIR/data/plugins" ]; then
+       && [ -d "$LBHOMEDIR/data/plugins" ] && [ -f "$LBHOMEDIR/config/system/general.json" ]; then
         BASE="$LBHOMEDIR"
     else
         BASE=$(bm_wurzel_suchen) || BASE=""

@@ -64,8 +64,11 @@
  * evcc und die schaltenden Aufrufe mit Token bleiben offen.
  */
 
+require_once __DIR__ . '/eingaben.php';
+eingaben_pruefen();
 error_reporting(E_ALL & ~E_DEPRECATED & ~E_NOTICE);
 require_once __DIR__ . '/bm_lib.php';
+schaubild_band_http('aktion', array('geraet', 'watt', 'modus', 'von'), array('status', 'zellen', 'liste', 'roh', 'evcc', 'summe'));
 
 /* Schreibsperre fuer den unangemeldeten Bereich - die ERSTE Anweisung nach
  * dem Einbinden (B03, 04.09.2026).
@@ -145,7 +148,7 @@ if ($bm_soll === '') {
         ? 'KEIN_TOKEN_EINGERICHTET' : 'TOKEN_UNTAUGLICH');
     exit;
 }
-if (!hash_equals($bm_soll, $bm_ist)) {
+if (!schaubild_band_frei(hash_equals($bm_soll, $bm_ist))) {
     http_response_code(403);
     echo $bm_selftest ? "SELFTEST;OK=0;ERR=TOKEN\n" : "FEHLER;OK=0;GRUND=TOKEN\n";
     bm_ep_log('TOKEN', strlen($bm_ist) . ' Zeichen uebergeben');

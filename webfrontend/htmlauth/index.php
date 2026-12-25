@@ -2,7 +2,7 @@
 /**
  * Batterie-Heimspeicher (BMS) - Bedienoberflaeche
  *
- * Reiter: Einstellungen | MQTT | Einbindung in Loxone | Test | Logdateien
+ * Reiter: Einstellungen | Schaubild | MQTT | Einbindung in Loxone | Test | Logdateien
  *
  * Diese Datei ist NUR Oberflaeche. Der Abruf laeuft im Dienst
  * (bin/bms_dienst.php), der Miniserver spricht mit
@@ -13,6 +13,11 @@
  * Kompatibel mit PHP 7.4 und PHP 8.x (LoxBerry 3.x/4.x).
  */
 
+require_once __DIR__ . '/eingaben.php';
+eingaben_pruefen(array('g_baud' => 1, 'g_dev' => 1, 'g_ip' => 1, 'g_max_entladen' => 1, 'g_max_laden' => 1, 'g_name' => 1,
+    'g_nennkapaz' => 1, 'g_port' => 1, 'g_profil' => 1, 'g_schreiben' => 1, 'g_tuerme' => 1, 'g_unit' => 1, 'g_vorzeichen' => 1,
+    'tts_ziel_art' => 1, 'tts_ziel_ein' => 1, 'tts_ziel_laut' => 1, 'tts_ziel_loeschen' => 1, 'tts_ziel_sprache' => 1,
+    'tts_ziel_wo' => 1));
 error_reporting(E_ALL & ~E_DEPRECATED & ~E_NOTICE);
 
 /* Bibliothek einbinden. Sie liegt unter webfrontend/html/, weil Endpunkt und
@@ -57,7 +62,7 @@ if ($bm_p['home'] !== '' && is_file($bm_p['home'] . '/libs/phplib/loxberry_syste
 /* Aktiver Reiter. Wer einen Reiter hinzufuegt, muss diese Positivliste
  * mitziehen - sonst springt die Seite nach jedem Absenden zurueck auf
  * Einstellungen, obwohl der Reiter sichtbar und anklickbar ist. */
-$bm_muster = '/^tab-(settings|mqtt|loxone|test|log)$/';
+$bm_muster = '/^tab-(settings|schaubild|mqtt|loxone|test|log)\z/';
 $bm_tab = 'tab-settings';
 if (isset($_POST['activetab']) && preg_match($bm_muster, (string) $_POST['activetab'])) {
     $bm_tab = (string) $_POST['activetab'];
@@ -969,6 +974,15 @@ if ($bm_post && isset($_POST['selbsttest'])) {
     $bm_tab = 'tab-test';
 }
 
+$bm_bild = require __DIR__ . '/schaubild_linie.php';
+$bm_bild_felder = bm_fmt() . '<input data-role="none" type="hidden" name="activetab" value="tab-schaubild">';
+if (!$bm_post) { schaubild_abruf($bm_bild, $bm_bild_felder); }
+if ($bm_post && isset($_POST['action']) && $_POST['action'] === 'schaubild') {
+    list($bm_bild_ok, $bm_bild_satz) = schaubild_absenden($bm_bild, $_POST);
+    if ($bm_bild_ok) { $bm_meldungen[] = bm_e($bm_bild_satz); } else { $bm_fehler[] = bm_e($bm_bild_satz); }
+    $bm_tab = 'tab-schaubild';
+}
+
 /* ---------------- Post/Redirect/Get (O1, Durchgang 29.09.2026) ----------------
  *
  * Jeder POST endet hier mit 303 auf den Reiter, in dem er abgeschickt wurde;
@@ -988,7 +1002,7 @@ if ($bm_post && sicherung_lade_eingang($_POST) !== '') {
         $bm_fehler[] = bm_e(sicherung_t('K_LADE_HAKEN_FEHLT', $bm_lb));
     } else {
         $bm_ld = bm_lade_roh();
-        $bm_lv = bm_config();
+        $bm_lv = bm_lade_verwendet();
         $bm_un = array();
         if ($bm_ld !== null) {
             list($bm_lneu, $bm_un) = sicherung_lade_uebernehmen_stand($bm_ld, $bm_lv, sicherung_lade_beanstandungen($bm_lb, $bm_ld, $bm_lv));
@@ -1041,7 +1055,7 @@ if ($bm_post && $bm_eingaben !== null && bm_eingaben($bm_eingaben) !== null) {
 $bm_cfg = bm_config();
 $bm_token = bm_token();
 $bm_geraete = bm_geraete();
-$bm_werte = bm_werte();
+$bm_werte = array_map(function ($w) { return (is_array($w) ? $w : array()) + array_fill_keys(array('name', 'profil', 'SOC', 'SOH', 'PBAT', 'UZDIFF', 'ZYKLEN', 'sollwert_quelle', 'sollwert_alter'), null) + array('sollwert' => ''); }, bm_werte());
 $bm_zustand = bm_zustand();
 $bm_alter = bm_alter();
 $bm_pid = bm_dienst_pid();
@@ -1101,7 +1115,14 @@ if ($bm_rahmen) {
 .sm-pre { background: #f4f4f4; border: 1px solid #ccc; padding: 10px; font-size: 0.85em;
     overflow: auto; margin: 8px 0; white-space: pre-wrap; }
 .sm-knopfreihe { display: flex; flex-wrap: wrap; gap: 10px; margin: 10px 0 4px; align-items: stretch; }
-.sm-knopfreihe form { margin: 0; display: flex; }
+.sm-knopfreihe form { margin: 0; display: flex; flex-wrap: wrap; gap: 10px; max-width: 100%; }
+.sm-knopfreihe form > label, .sm-knopfreihe form > input { align-self: center; }
+@media (max-width: 640px) {
+    .sm-wrap .sm-knopfreihe .sm-btn, .sm-wrap a.sm-btn, .sm-wrap button.sm-btn { min-width: 0; max-width: 100%; box-sizing: border-box; white-space: normal; flex-shrink: 1; }
+    .sm-wrap select[data-role], .sm-wrap textarea[data-role], .sm-wrap input[data-role] { max-width: 100%; box-sizing: border-box; }
+    .sm-wrap label { white-space: normal; }
+    .sm-wrap code, .sm-wrap .sm-mono { overflow-wrap: anywhere; }
+}
 .sm-wrap .sm-knopfreihe .sm-btn, .sm-wrap a.sm-btn, .sm-wrap button.sm-btn {
     flex: 0 0 auto; min-width: 250px; text-align: center; display: inline-flex;
     align-items: center; justify-content: center; line-height: 1.25;
@@ -1255,7 +1276,7 @@ bm_lade_melden($bm_lade); ?>
 /* Tagesauswahl (B12). Bis 0.9.7 zeigte das Bild ausschliesslich den heutigen
  * Tag, obwohl die Dateien fuer bis zu 365 Tage vorgehalten werden. */
 $bm_tage = bm_verlauf_tage((int) $bm_nr);
-$bm_vtag = (isset($_GET['vtag']) && preg_match('/^[0-9]{8}$/', (string) $_GET['vtag']))
+$bm_vtag = (isset($_GET['vtag']) && preg_match('/^[0-9]{8}\z/', (string) $_GET['vtag']))
     ? (string) $_GET['vtag'] : date('Ymd');
 ?>
 <div style="margin-top:8px;"><?= bm_soc_svg(bm_verlauf_lesen((int) $bm_nr, $bm_vtag), $bm_vtag) ?></div>
@@ -1279,6 +1300,7 @@ $bm_vtag = (isset($_GET['vtag']) && preg_match('/^[0-9]{8}$/', (string) $_GET['v
      faellt das Skript aus, ist die Seite weiterhin bedienbar. -->
 <div class="sm-tabs">
 	<a class="sm-tab<?= $bm_tab === 'tab-settings' ? ' sm-active' : '' ?>" data-ziel="tab-settings" href="index.php?form=settings"><?= bm_e(bm_t('REITER.EINSTELLUNGEN')) ?></a>
+	<a class="sm-tab<?= $bm_tab === 'tab-schaubild' ? ' sm-active' : '' ?>" data-ziel="tab-schaubild" href="index.php?form=schaubild"><?= bm_e(bm_t('SCHAUBILD.REITER')) ?></a>
 	<a class="sm-tab<?= $bm_tab === 'tab-mqtt' ? ' sm-active' : '' ?>" data-ziel="tab-mqtt"     href="index.php?form=mqtt"><?= bm_e(bm_t('REITER.MQTT')) ?></a>
 	<a class="sm-tab<?= $bm_tab === 'tab-loxone' ? ' sm-active' : '' ?>" data-ziel="tab-loxone"   href="index.php?form=loxone"><?= bm_e(bm_t('REITER.LOXONE')) ?></a>
 	<a class="sm-tab<?= $bm_tab === 'tab-test' ? ' sm-active' : '' ?>" data-ziel="tab-test"     href="index.php?form=test"><?= bm_e(bm_t('REITER.TEST')) ?></a>
@@ -1726,6 +1748,12 @@ if ($bm_x3) { ?>
 </div>
 </form>
 
+</div>
+
+<!-- ================= Reiter: Schaubild ================= -->
+<div class="sm-seite<?= $bm_tab === 'tab-schaubild' ? ' sm-active' : '' ?>" id="tab-schaubild">
+<h2><?= bm_e(bm_t('SCHAUBILD.REITER')) ?></h2>
+<?= schaubild_reiter_html($bm_bild, $bm_bild_felder) ?>
 </div>
 
 <!-- ================= Reiter: MQTT ================= -->
@@ -2615,6 +2643,7 @@ document.addEventListener('DOMContentLoaded', function () {
 	zeige(<?= json_encode($bm_tab) ?>);
 })();
 </script>
+<script src="beschriftung.js?v=<?= (int) @filemtime(__DIR__ . '/beschriftung.js') ?>" defer></script>
 <?php
 if ($bm_rahmen) {
     LBWeb::lbfooter();

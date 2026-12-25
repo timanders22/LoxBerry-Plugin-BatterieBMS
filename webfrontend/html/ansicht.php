@@ -8,6 +8,8 @@
  * Aktionstoken. Legt nichts an und schreibt nichts; nur ein abgewiesener Aufruf bei eingeschalteter Seite kommt
  * gebremst ins Protokoll, und nur, wenn Daten- und Protokollordner schon bestehen.
  */
+require_once __DIR__ . '/eingaben.php';
+eingaben_pruefen();
 error_reporting(E_ALL & ~E_DEPRECATED & ~E_NOTICE);
 require_once __DIR__ . '/bm_lib.php';
 bm_nur_lesen(true);

@@ -10,6 +10,18 @@ nur so weit, wie der Wechselrichter ihn durchreicht: Ladezustand und Leistung
 ja, die einzelne Zelle so gut wie nie. Wer wissen will, ob eine Zelle abfällt,
 muss das BMS selbst fragen.
 
+## Neu in 0.9.62
+
+- **Neuer Reiter „Schaubild“:** Er zeigt Ladestand und Zelldrift, jede Zelle mit ihrem Abstand zum Mittel und der benannten schwächsten Zelle sowie Drift, Zellspannungen und Ladestand der letzten 24 Stunden. Warnschwelle, Lade- und Entladegrenze lassen sich als Linie ziehen; Speicher mit Schreibfreigabe lassen sich laden, entladen, sperren und in die Automatik zurückgeben. Das Schalten ist ab Werk aus, ein Probelauf nennt vorher, was geschähe und was es aufhielte, und die Seite führt die letzten 20 Befehle auf.
+- **Berichtigt – Aufträge aus der Warteschlange:** Lässt sich eine Auftragsdatei nicht aus der Warteschlange nehmen (etwa wegen falscher Dateirechte), wird der Auftrag nicht mehr ausgeführt, sondern im Protokoll gemeldet. Bisher wäre er bei jedem Durchgang erneut ausgeführt worden.
+- Der gelbe Kasten über den Reitern zeigt bei ungültigen Angaben zur Sprachausgabe jetzt den Stand, der wirklich gilt (die Ansage ist aus).
+- Der gelbe Kasten und *Einstellungen zurückspielen* nennen jetzt den Grund, aus dem eine Angabe zur Sprachausgabe nicht gilt.
+- Das Entfernungsskript und das Dienstskript erkennen das LoxBerry-Verzeichnis nur noch an, wenn darin `config/system/general.json` liegt.
+- **Berichtigt:** Der Reiter *Einstellungen* zeigte PHP-Warnungen, wenn der Dienst in der Ausfallpause Einträge ohne Sollwert geschrieben hatte.
+- Beschriftungen sind mit ihrem Eingabefeld verbunden: Ein Klick auf den Text setzt den Cursor in das Feld, und ein Vorleseprogramm nennt es.
+- Kommt ein Eingabewert als Liste statt als Text, antwortet das Plugin mit „400“ und einer Erklärung statt mit einer PHP-Meldung.
+- Reiter *Test*: Ist ein Eintrag der Sprachausgabe ungültig, nennt die Prüfzeile ihn samt Grund. Bisher stand dort nur, dass die Ansage aus ist.
+
 ## Neu in 0.9.61
 
 - **Behoben – Reihenfolge der Befehle:** Warteten mehrere Befehle gleichzeitig, arbeitete der Dienst sie in zufälliger Reihenfolge ab; aus „aus“ und dann „ein“ konnte „aus“ als letzter Befehl werden. Jetzt gilt die Reihenfolge, in der sie kamen.

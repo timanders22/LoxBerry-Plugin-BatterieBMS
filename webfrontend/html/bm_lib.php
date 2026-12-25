@@ -2,6 +2,7 @@
 require_once __DIR__ . '/sprachausgabe.php';     // Stamm, fuer die Vorgaben der Sprachansagen schon beim ersten Lesen der Konfiguration
 require_once __DIR__ . '/meldung.php';     // Statusmeldungen an SignalBot (seit 0.9.57)
 require_once __DIR__ . '/sicherung.php';         // gemeinsames Sicherungsmodul (seit 0.9.51)
+require_once __DIR__ . '/schaubild.php';
 require_once __DIR__ . '/haus_bereiche.php';     // gemeinsame Bereiche unter haus/ (seit 0.9.57, Regeln/07)
 /**
  * Batterie-Heimspeicher (BMS) - gemeinsame Bibliothek
@@ -1184,6 +1185,7 @@ function bm_vorgaben()
          * bm_config_speichern(), sobald der Schluessel in der Datei fehlt. */
         'ansicht_ein'         => 0,
         'ansicht_token'       => '',
+        'schaubild'           => schaubild_vorgaben(),
     );
 }
 
@@ -1243,7 +1245,7 @@ function bm_wert_grenzen()
 function bm_wert_pruefen($schluessel, $wert)
 {
     $bm_aw = bm_ansage_wert($schluessel, $wert);     // 0.9.40
-    if ($bm_aw !== null) { return $bm_aw ? '' : bm_t('ANSAGEPLUGIN.M_FEHL'); }
+    if ($bm_aw !== null) { return $bm_aw ? '' : bm_ansage_warum((string) $schluessel, $wert); }
     $grenzen = bm_wert_grenzen();
     if (isset($grenzen[$schluessel])) {
         if (is_array($wert) || is_object($wert) || is_bool($wert) || $wert === null) {
@@ -1322,6 +1324,8 @@ function bm_wert_pruefen($schluessel, $wert)
             return $bm_wf ? sprintf(bm_t('EINST.FEHLER_WACHE_LISTE'), implode(', ', array_slice($bm_wf, 0, 4))) : '';
         case 'fuehrung':
             return bm_wache_wert_ok('fuehrung', $wert) ? '' : bm_t('EINST.FEHLER_FUEHRUNG');
+        case 'schaubild':
+            return implode(' ', array_map(function ($x) { return schaubild_t($x, array('t' => 'bm_t')); }, schaubild_block_pruefen($wert)));
         case 'geraete':
             return is_array($wert) ? '' : sprintf(bm_t('EINST.FEHLER_ZAHL'), $schluessel);
     }
@@ -1978,12 +1982,20 @@ function bm_lade_b($maskiert = true)
     return $b;
 }
 
+/** Der verwendete Stand mit dem Sprachblock, wie er im Betrieb gilt (ein ungueltiger als 'aus'). */
+function bm_lade_verwendet($cfg = null)
+{
+    if (!is_array($cfg)) { $cfg = bm_config(); }
+    if (is_array($cfg) && array_key_exists('tts', $cfg)) { $cfg['tts'] = bm_tts($cfg); }
+    return $cfg;
+}
+
 /** Die Lade-Beanstandungen: rohe Dateiwerte gegen den verwendeten Stand ($cfg, sonst bm_config()). */
 function bm_lade_beanstandungen($cfg = null, $maskiert = true)
 {
     $d = bm_lade_roh();
     if ($d === null) { return array(); }
-    return sicherung_lade_beanstandungen(bm_lade_b($maskiert), $d, is_array($cfg) ? $cfg : bm_config());
+    return sicherung_lade_beanstandungen(bm_lade_b($maskiert), $d, bm_lade_verwendet($cfg));
 }
 
 /** Vor dem Schreiben: jedes beanstandete Feld, das $cfg nicht geaendert hat, bekommt seinen Dateiwert zurueck. */
@@ -1991,7 +2003,7 @@ function bm_lade_behalten(array $cfg)
 {
     $d = bm_lade_roh();
     if ($d === null) { return $cfg; }
-    $v = bm_config();
+    $v = bm_lade_verwendet();
     list($cfg, ) = sicherung_lade_behalten($cfg, $d, $v, sicherung_lade_beanstandungen(bm_lade_b(false), $d, $v));
     return $cfg;
 }
@@ -2307,7 +2319,7 @@ function bm_sicherung_beschreibung()
                           * Datei eines, wird sie abgewiesen. Gemessen am Block der DATEI, denn Regel 3 des Moduls
                           * setzt ein leeres Feld vorher auf den geltenden Wert. */
                          if (ansage_sicherung_mangel($roh) || bm_ansage_wert('tts', ansage_sicherung_bereinigen($w)) !== true) {
-                             return bm_e('tts: ' . bm_t('ANSAGEPLUGIN.M_FEHL'));
+                             return bm_e(bm_ansage_warum('tts', $w));
                          }
                          return '';
                      },
@@ -2318,6 +2330,7 @@ function bm_sicherung_beschreibung()
         'ansage_regeln' => sicherung_block(array_keys(ansage_regeln_vorgaben())),
         'ansage_haken' => sicherung_block(array('alarm', 'ausgleich')),
         'meldung'      => meld_sicherung_knoten(bm_ansage_anlaesse(), bm_meld_k()),     // 0.9.57
+        'schaubild'    => schaubild_sicherung_knoten(array('t' => 'bm_t')),
         /* Die Felder einer Geraetezeile, wie das Formular sie schreibt (index.php, Handler "Einstellungen
          * speichern"): gemessen 14.11.2026 an allen Fassungen 0.9.13 bis 0.9.51 - name, profil, ip, geraetedatei,
          * schreiben, vorzeichen, die Zahlenfelder port, unit, baud, max_laden, max_entladen, nennkapaz; tuerme seit
@@ -6575,6 +6588,17 @@ function bm_ansage_vorgaben()
     return array('tts' => ansage_werk_block(), 'ansage_regeln' => ansage_regeln_vorgaben(), 'ansage_haken' => array('alarm' => 1, 'ausgleich' => 1), 'meldung' => meld_vorgaben(bm_meld_haken_vorgabe(), bm_meld_haken_vorgabe()), 'ansage_token_herkunft' => array(), 'ansage_aus_datei' => 0);
 }
 
+/** Der Satz, warum ein Schluessel der Sprachansagen nicht gilt (nie ein Wert); ohne Kennung des Moduls der allgemeine Satz. */
+function bm_ansage_warum($k, $w)
+{
+    $g = '';
+    if ($k === 'tts' && is_array($w)) { ansage_wert_pruefen(ansage_sicherung_bereinigen($w), $g, bm_ansage_modi()); }
+    if ($k === 'ansage_regeln' && is_array($w)) { ansage_regeln_wert($w, $g); }
+    if ($g === '') { return bm_t('ANSAGEPLUGIN.M_FEHL'); }
+    $t = ansage_kennung_text($g, bm_ansage_k());
+    return strpos($t, $k . '.') === 0 ? $t : $k . ': ' . $t;
+}
+
 /** Wertpruefung fuer die Sprachansagen: null = nicht meine Schluessel, sonst tauglich ja/nein. */
 function bm_ansage_wert($k, $w)
 {
@@ -8252,7 +8276,7 @@ function bm_sicherung_spaete_schluessel()
         'ausgleich_ein', 'ausgleich_start_mv', 'ausgleich_rueck_mv', 'ausgleich_watt', 'ausgleich_max_min',
         'ausgleich_abstand_tage',
         'tts', 'ansage_regeln', 'ansage_haken',
-        'ansicht_ein', 'ansicht_token');
+        'ansicht_ein', 'ansicht_token', 'schaubild');
 }
 
 /** Die Haken der 0.9.38 (0/1). */
@@ -8655,7 +8679,7 @@ function bm_annahme_log($grund, $zusatz, $quelle)
     $von = isset($_SERVER['REMOTE_ADDR']) ? (string) $_SERVER['REMOTE_ADDR'] : '?';
     $von = preg_replace('/[^0-9a-fA-F:.]/', '', $von);
     bm_log_gebremst('ep_' . $grund . '_' . $von,
-        'Endpunkt: Aufruf von ' . ($von === '' ? '?' : $von) . ' abgewiesen - '
+        ((string) $quelle === 'web' ? 'Schaubild' : 'Endpunkt') . ': Aufruf von ' . ($von === '' ? '?' : $von) . ' abgewiesen - '
         . $grund . ($zusatz !== '' ? ' (' . $zusatz . ')' : ''), 3600);
 }
 
@@ -8743,7 +8767,7 @@ function bm_befehl_annehmen(array $roh, $von, $quelle)
     /* Woher kam der Befehl? 'batteriemodus' ist der Weg, den EVCC benutzt, alles uebrige kommt vom Miniserver -
      * ueber HTTP oder (seit 0.9.38) ueber die Befehlsbruecke. */
     $befehl = array('aktion' => $aktion, 'geraet' => $nr,
-                    'quelle' => ($mqtt ? 'MQTT/' : '') . ($war_modus ? 'EVCC' : 'Loxone'));
+                    'quelle' => ($mqtt ? 'MQTT/' : '') . ($war_modus ? 'EVCC' : ((string) $quelle === 'web' ? 'Schaubild' : 'Loxone')));
     if ($aktion === 'laden' || $aktion === 'entladen') {
         if ($watt === '') {
             return array(400, "SET;OK=0;GRUND=WATT_FEHLT\n"

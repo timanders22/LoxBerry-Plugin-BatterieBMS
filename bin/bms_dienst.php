@@ -1997,7 +1997,11 @@ function bm_warteschlange(&$letzteSchreibzeit)
         clearstatcache(true, $datei);
         $mt = @filemtime($datei);
         $befehl = bm_json_lesen($datei);
-        @unlink($datei);
+        if (!@unlink($datei)) {
+            bm_log_gebremst('befehl_entnehmen', 'Der Auftrag ' . $kennung . ' liess sich nicht aus der Warteschlange'
+                . ' entfernen und wird nicht ausgefuehrt. Rechte auf ' . $ordner . ' pruefen.', 300);
+            continue;
+        }
         if (!$befehl || !isset($befehl['aktion'])) {
             continue;
         }
