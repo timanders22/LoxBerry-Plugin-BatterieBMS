@@ -784,7 +784,7 @@ function bm_reiter_abgleich($quelle)
     preg_match_all('/data-ziel="(tab-[a-z]+)"/', $quelle, $l);
     preg_match_all('/class="sm-seite[^"]*"[^>]*id="(tab-[a-z]+)"/', $quelle, $s);
     $pos = array();
-    if (preg_match('/\$bm_muster = \'\/\^tab-\(([a-z|]+)\)\$\/\';/', $quelle, $pm)) {
+    if (preg_match('/\$bm_muster = \'\/\^tab-\(([a-z|]+)\)(?:\$|\\\\z)\/\';/', $quelle, $pm)) {
         foreach (explode('|', $pm[1]) as $x) {
             $pos[] = 'tab-' . $x;
         }

@@ -10,6 +10,10 @@ nur so weit, wie der Wechselrichter ihn durchreicht: Ladezustand und Leistung
 ja, die einzelne Zelle so gut wie nie. Wer wissen will, ob eine Zelle abfällt,
 muss das BMS selbst fragen.
 
+## Neu in 0.9.63
+
+- **Berichtigt:** Im Reiter *Test* war die Zeile zum Abgleich von Reiterleiste, Bereichen und Positivliste seit der letzten Fassung rot, obwohl nichts fehlte. Die Zeile suchte noch die frühere Schreibweise im eigenen Quelltext.
+
 ## Neu in 0.9.62
 
 - **Neuer Reiter „Schaubild“:** Er zeigt Ladestand und Zelldrift, jede Zelle mit ihrem Abstand zum Mittel und der benannten schwächsten Zelle sowie Drift, Zellspannungen und Ladestand der letzten 24 Stunden. Warnschwelle, Lade- und Entladegrenze lassen sich als Linie ziehen; Speicher mit Schreibfreigabe lassen sich laden, entladen, sperren und in die Automatik zurückgeben. Das Schalten ist ab Werk aus, ein Probelauf nennt vorher, was geschähe und was es aufhielte, und die Seite führt die letzten 20 Befehle auf.
