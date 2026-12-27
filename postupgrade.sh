@@ -1,6 +1,11 @@
 #!/bin/bash
 # Batterie-Heimspeicher (BMS) - postupgrade
 # command <TEMPFOLDER> <NAME> <FOLDER> <VERSION> <BASEFOLDER>
+# [upgrade_daten] Argumente des Installers festhalten und den Baustein laden; am Ende raeumt er den Stand
+# [upgrade_daten] fuer den Abbruchfall ab.
+UPGD_ORDNER="$3"; UPGD_WURZEL="$5"
+[ -f "$(dirname "$0")/upgrade_daten.sh" ] && . "$(dirname "$0")/upgrade_daten.sh"
+
 SELF=$(cd "$(dirname "$0")" && pwd)
 # Das letzte Hakenskript entfernt die Upgrade-Marke (preupgrade.sh) - auch
 # dann, wenn postinstall.sh fehlt oder scheitert (Fall C14). Im Regelfall hat
@@ -97,7 +102,10 @@ if [ -f "$SELF/postinstall.sh" ]; then
             esac
         fi
     fi
-    exit $BM_RC
+else
+    echo "<FAIL> $SELF/postinstall.sh nicht gefunden - Upgrade unvollstaendig."
+    exit 1
 fi
-echo "<FAIL> $SELF/postinstall.sh nicht gefunden - Upgrade unvollstaendig."
-exit 1
+# [upgrade_daten] Alles ist zurueckgespielt: den Stand fuer den Abbruchfall abraeumen.
+if command -v upgrade_daten_fertig >/dev/null 2>&1; then upgrade_daten_fertig "$UPGD_ORDNER" "$UPGD_WURZEL"; fi
+exit $BM_RC

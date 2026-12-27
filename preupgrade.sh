@@ -9,6 +9,8 @@
 # [upgrade_daten] upgrade_daten.sh (neben diesem Skript) den ganzen Datenordner.
 UPGD_ORDNER="$3"; UPGD_WURZEL="$5"
 [ -f "$(dirname "$0")/upgrade_daten.sh" ] || { echo "<FAIL> Der Baustein upgrade_daten.sh fehlt neben $(basename "$0") - das Paket ist unvollstaendig, nichts angefasst."; exit 2; }
+# [upgrade_daten] Einstellungen und Dienstmerker festhalten; nach einem abgebrochenen Update zuerst dessen Stand herstellen.
+. "$(dirname "$0")/upgrade_daten.sh" && upgrade_daten_anfang "$UPGD_ORDNER" "$UPGD_WURZEL" "$(dirname "$0")"
 
 ARGV3=$3
 PFOLDER="${ARGV3:-batteriebms}"
@@ -205,8 +207,10 @@ if [ -x "$DIENST" ]; then
     # schloss einen noch offenen Modbus-Prozess als Ursache aus.
     # LBHOMEDIR ausdruecklich: dienst.sh haelt nur an, was unter DIESER
     # Wurzel installiert ist (INSTALLIERT in bin/dienst.sh).
+    GESCHEITERT=$(cat "$BASE/data/plugins/$PFOLDER/start_gescheitert" 2>/dev/null)
     AUSGABE=$(LBHOMEDIR="$BASE" "$DIENST" stop 2>&1)
     RC=$?
+    [ -n "$GESCHEITERT" ] && echo "$GESCHEITERT" 2>/dev/null > "$BASE/data/plugins/$PFOLDER/start_gescheitert"
     if [ $RC -eq 0 ]; then
         echo "<INFO> dienst.sh stop: $AUSGABE"
     elif [ $RC -eq 3 ]; then

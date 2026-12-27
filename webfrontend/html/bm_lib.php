@@ -4,6 +4,7 @@ require_once __DIR__ . '/meldung.php';     // Statusmeldungen an SignalBot (seit
 require_once __DIR__ . '/sicherung.php';         // gemeinsames Sicherungsmodul (seit 0.9.51)
 require_once __DIR__ . '/schaubild.php';
 require_once __DIR__ . '/haus_bereiche.php';     // gemeinsame Bereiche unter haus/ (seit 0.9.57, Regeln/07)
+require_once __DIR__ . '/gesund.php';
 /**
  * Batterie-Heimspeicher (BMS) - gemeinsame Bibliothek
  *
@@ -1824,7 +1825,7 @@ function bm_konfig_lage($setzen = null)
 function bm_konfig_taugt($roh)
 {
     $roh = trim((string) $roh);
-    if ($roh === '' || $roh === '{}') {
+    if (in_array($roh, array('', '{}', '[]'), true)) {
         return false;
     }
     $d = json_decode($roh, true);
@@ -1844,7 +1845,7 @@ function bm_config()
 
     if ($roh === '') {
         $zustand = is_file($p['config']) ? 'leer' : 'fehlt';
-    } elseif ($roh === '{}') {
+    } elseif ($roh === '{}' || $roh === '[]') {
         $zustand = 'leer';
     } elseif (is_array(json_decode($roh, true))) {
         $zustand = 'ok';
@@ -3140,6 +3141,9 @@ function bm_log($text)
  *  Logdatei durch eine Dauerstoerung unlesbar. */
 function bm_log_gebremst($schluessel, $text, $sekunden = 3600)
 {
+    if (!empty($GLOBALS['bm_ohne_protokoll'])) {   // Healthcheck: nichts schreiben
+        return;
+    }
     $f = bm_paths()['datadir'] . '/.meld_' . preg_replace('/[^a-z0-9_]/i', '', $schluessel);
     $letzte = is_file($f) ? (int) @file_get_contents($f) : 0;
     if (time() - $letzte >= $sekunden) {
@@ -3299,6 +3303,12 @@ function bm_dienst_pid()
 function bm_dienst_soll()
 {
     return is_file(bm_paths()['datadir'] . '/soll_laufen') ? 1 : 0;
+}
+
+/** Der letzte Start ist gescheitert (Merker aus bin/dienst.sh). */
+function bm_start_gescheitert()
+{
+    return is_file(bm_paths()['datadir'] . '/start_gescheitert');
 }
 
 /**
@@ -5203,7 +5213,7 @@ function bm_mqtt_zustand()
     };
     return array(
         'gefunden'   => 1,
-        'autostart'  => in_array((string) $hol('Gatewayautostart', 'gatewayautostart'), array('1', 'true'), true) ? 1 : 0,
+        'autostart'  => gesund_autostart($hol('Gatewayautostart', 'gatewayautostart')) ? 1 : 0,
         /* Die FASSUNG des MQTT-Gateways, ab Werk 1. Sie entscheidet, was der
          * Anwender eintragen muss: unter V1 jedes Thema von Hand, ab V2
          * erscheint die Themengruppe von selbst in den Subscriptions.
@@ -8453,50 +8463,16 @@ function bm_gateway_info($praefix)
     return sprintf(bm_t('MQTT.WEICHE_UNBEKANNT'), $p, $p);
 }
 
-/**
- * Stehen status/ok und geraet1/ok im Gateway V2 "Noncached"? Nur lesen (config/system/subscriptions.json bzw.
- * die Gateway-Datei der Anlage, je nachdem, was es gibt). Rueckgabe array(lage, fehlende Namen):
- *   lage 'ok' | 'fehlt' | 'unbekannt' (keine Datei, Gateway nicht V2, MQTT aus)
- * Fuer den Hinweis im healthcheck (Hausform "healthcheck meldet fehlende Noncached-Haken").
- */
-function bm_v2_noncached_lage($cfg)
+/** Die Hakenliste fuer das MQTT-Gateway V2 (Reiter MQTT) als Soll des Healthchecks: thema, name, noncached. */
+function bm_v2_haken_soll($cfg)
 {
-    if (empty($cfg['mqtt_ein']) || bm_gateway_fassung() < 2) {
-        return array('unbekannt', array());
-    }
-    $p = bm_paths();
-    if ($p['home'] === '') {
-        return array('unbekannt', array());
-    }
-    $roh = '';
-    foreach (array('/config/system/subscriptions.json', '/config/system/mqttgateway.json') as $f) {
-        if (is_readable($p['home'] . $f)) {
-            $roh .= (string) @file_get_contents($p['home'] . $f, false, null, 0, 4194304);
+    $aus = array();
+    foreach (bm_mqtt_namenstabelle($cfg) as $z) {
+        if ($z['haken']) {
+            $aus[] = array('thema' => $z['voll'], 'name' => $z['name'], 'noncached' => (bool) $z['noncached']);
         }
     }
-    if ($roh === '') {
-        return array('unbekannt', array());
-    }
-    $w = bm_mqtt_thema_saeubern((string) $cfg['mqtt_topic']);
-    $fehlt = array();
-    foreach (array('status/ok', 'geraet1/ok') as $t) {
-        $name = bm_gateway_name($w, $t);
-        // Ein Eintrag, der den Namen bzw. das Thema traegt und in dessen Naehe "noncached" mit true/1 steht.
-        $treffer = false;
-        foreach (array($name, $w . '/' . $t) as $such) {
-            $pos = strpos($roh, '"' . $such . '"');
-            if ($pos !== false) {
-                $stueck = substr($roh, max(0, $pos - 200), 600);
-                if (preg_match('/"?noncached"?\s*[:=]\s*("?1"?|true)/i', $stueck)) {
-                    $treffer = true;
-                }
-            }
-        }
-        if (!$treffer) {
-            $fehlt[] = $name;
-        }
-    }
-    return array($fehlt ? 'fehlt' : 'ok', $fehlt);
+    return $aus;
 }
 
 /**
@@ -8932,7 +8908,7 @@ function bm_bruecke_meldungen($r)
 }
 
 /**
- * Lage der Befehlsbruecke fuer Reiter Test und healthcheck: Dienst laeuft (argumentweise), zustand.json juenger
+ * Lage der Befehlsbruecke fuer den Reiter Test: Dienst laeuft (argumentweise), zustand.json juenger
  * als die Waechtergrenze der Bruecke, Abo steht. Rueckgabe array(true|false|null, Text als HTML) - null heisst
  * "aus" (Haken).
  */
@@ -9422,108 +9398,100 @@ function bm_soll_verwerfen($nr)
     return array(1, sprintf(bm_t('EINST.VERWERFEN_OK'), $nr));
 }
 
-/* ==================================================================
- * Gruppe 31 (Entscheidung 3, E-E14): bin/healthcheck - die Stufen, nur aus
- * vorhandenen Dateien (kein Modbus, kein Broker, nichts angelegt;
- * bm_nur_lesen(true) setzt der Aufrufer). Skala von LoxBerry:
- *   3 Fehler   Dienst soll laufen und laeuft nicht; Abbild aelter als
- *              bm_waechter_grenze(); Konfiguration nicht in Ordnung; ein
- *              Zwang, dessen Ruecknahme scheiterte oder der sich nicht
- *              aufloesen laesst (E2)
- *   4 Warnung  ein Speicher stumm laenger als bm_ok_grenze(); Geraetealarm
- *              (Fehler-/Warnbits, Drift, Temperatur); Temperaturschutz sperrt
- *              gerade; Befehlsbruecke soll laufen und haengt; der Waechter hat
- *              in den letzten 24 h neu gestartet
- *   6 Hinweis  kein Speicher eingerichtet; Spotpreis-Laden an und die Quelle
- *              schweigt; Ausgleichsladen laeuft; unter MQTT-Gateway V2 fehlt
- *              der Noncached-Haken bei status/ok oder geraet1/ok
- *   5          sonst: "n Speicher, alle antworten; letzter Abruf vor n s"
- * Rueckgabe array(Stufe, Text) - Text ohne HTML, ohne Zugangsdaten.
- * ================================================================== */
-function bm_gesundheit($jetzt = null)
-{
-    $jetzt = ($jetzt === null) ? time() : (int) $jetzt;
-    $cfg = bm_config();
-    $p = bm_paths();
-    $geraete = bm_geraete();
-    $l = bm_loxone();
-    $werte = (is_array($l) && isset($l['geraete']) && is_array($l['geraete'])) ? $l['geraete'] : array();
-    $fehler = array();
-    $warn = array();
-    $hinweis = array();
+/* ---------------- Healthcheck ---------------- */
 
-    if (bm_konfig_lage() !== 'ok') {
-        $fehler[] = sprintf(bm_t('HEALTH.KONFIG'), bm_konfig_lage());
+/** Der Waechter startete den Dienst in den letzten 24 h neu; nach dem Hochfahren des LoxBerry ist das ueblich. */
+function bm_gesund_waechter()
+{
+    $alter = gesund_dateialter(bm_paths()['datadir'] . '/waechter_neustart');
+    $seit = gesund_laufzeit();
+    $spanne = $seit >= 0 ? min(86400, $seit - 600) : 86400;
+    return $alter >= 0 && $alter < $spanne ? array(4, bm_t('GESUND.WAECHTER')) : null;
+}
+
+/** Was ein antwortender Speicher selbst meldet: gescheiterte Ruecknahme, Alarm, Temperaturschutz. */
+function bm_gesund_speicher($name, array $e, array $cfg)
+{
+    $b = array();
+    if (isset($e['sollwert_ruecknahme']) && $e['sollwert_ruecknahme'] === 'gescheitert') {
+        $b[] = array(3, sprintf(bm_t('GESUND.RUECKNAHME'), $name));
     }
-    $pid = bm_dienst_pid();
-    if (bm_dienst_soll() && $pid === 0) {
-        $fehler[] = bm_t('HEALTH.DIENST_STEHT');
+    if (empty($e['ok'])) {
+        return $b;
     }
-    $alter = (is_array($l) && isset($l['ts'])) ? $jetzt - (int) $l['ts'] : -1;
-    if ($geraete && $pid !== 0 && ($alter < 0 || $alter > bm_waechter_grenze($cfg))) {
-        $fehler[] = sprintf(bm_t('HEALTH.ABBILD_ALT'), $alter < 0 ? '-' : (string) $alter, bm_waechter_grenze($cfg));
+    $alarm = bm_alarm_geraet($e, $cfg);
+    if ($alarm) {
+        $b[] = array(4, $name . ': ' . implode(', ', $alarm));
     }
-    list(, $un) = bm_zwang_aufteilen();
-    if ($un) {
-        $fehler[] = sprintf(bm_t('HEALTH.ZWANG_UNAUFLOESBAR'), bm_zwang_namen($un));
+    if (in_array(bm_temp_schutz_zahl($e, $cfg), array(1, 2), true)) {
+        $b[] = array(4, sprintf(bm_t('GESUND.TEMP_SPERRT'), $name));
     }
-    foreach ($werte as $nr => $e) {
-        $name = isset($e['name']) ? (string) $e['name'] : sprintf(bm_t('ALLG.SPEICHER_NAME'), (int) $nr);
-        if (isset($e['sollwert_ruecknahme']) && $e['sollwert_ruecknahme'] === 'gescheitert') {
-            $fehler[] = sprintf(bm_t('HEALTH.RUECKNAHME'), $name);
+    return $b;
+}
+
+/** Fakten fuer den Healthcheck; Rueckgabe siehe Kopf von gesund.php. bin/gesund_linie.php schaltet Heilen und Protokoll ab. */
+function bm_gesund_lage()
+{
+    $p = bm_paths();
+    $cfg = bm_config();
+    $geraete = bm_geraete();
+    $b = array();
+    $jung = -1;
+    $ohne = array();   // eingetragen, aber von bm_geraete() uebergangen
+    foreach (array_values((array) $cfg['geraete']) as $i => $g) {
+        if (is_array($g) && !isset($geraete[$i + 1])) {
+            $ohne[] = isset($g['name']) && is_string($g['name']) && trim($g['name']) !== '' ? trim($g['name'])
+                : sprintf(bm_t('ALLG.SPEICHER_NAME'), $i + 1);
         }
-        $okts = isset($e['ok_ts']) ? (int) $e['ok_ts'] : 0;
-        if (empty($e['ok']) && ($okts <= 0 || $jetzt - $okts > bm_ok_grenze($cfg))) {
-            $warn[] = sprintf(bm_t('HEALTH.STUMM'), $name);
-        }
-        if (!empty($e['ok'])) {
-            $ga = bm_alarm_geraet($e, $cfg);
-            if ($ga) {
-                $warn[] = $name . ': ' . implode(' | ', $ga);
+    }
+    if ($ohne) {
+        $b[] = array(4, sprintf(bm_t('GESUND.UEBERGANGEN'), gesund_aufzaehlung($ohne)));
+    } elseif (!$geraete) {
+        $b[] = gesund_b_einrichten(bm_t('GESUND.KEIN_SPEICHER'));
+    }
+    list(, $offen) = bm_zwang_aufteilen();
+    if ($offen) {
+        $b[] = array(3, sprintf(bm_t('GESUND.ZWANG_UNAUFLOESBAR'), bm_zwang_namen($offen)));
+    }
+    if ($geraete) {
+        $laeuft = bm_dienst_pid() > 0;
+        $b[] = gesund_b_dienst(bm_dienst_soll() === 1 || bm_start_gescheitert(), $laeuft);
+        $l = bm_loxone();
+        $stumm = array();
+        foreach ($geraete as $n => $g) {
+            $e = isset($l['geraete'][$n]) && is_array($l['geraete'][$n]) ? $l['geraete'][$n] : array();
+            $a = isset($e['ok_ts']) && (int) $e['ok_ts'] > 0 ? max(0, time() - (int) $e['ok_ts']) : -1;
+            if ($a >= 0 && ($jung < 0 || $a < $jung)) {
+                $jung = $a;
             }
-            $ts = bm_temp_schutz_zahl($e, $cfg);
-            if ($ts === 1 || $ts === 2) {
-                $warn[] = sprintf(bm_t('HEALTH.TEMP_SPERRT'), $name);
+            if ($a < 0 || $a > bm_ok_grenze($cfg)) {
+                $stumm[] = $g['name'];
+            }
+            if ($laeuft) {
+                $b = array_merge($b, bm_gesund_speicher($g['name'], $e, $cfg));
+            }
+        }
+        if ($laeuft) {
+            $seit = gesund_dateialter($p['datadir'] . '/dienst.pid');
+            $alt = gesund_b_alter('ABRUF', $jung, bm_waechter_grenze($cfg), null, $seit);
+            $b[] = $alt;
+            if ($alt === null && ($seit < 0 || $seit > bm_ok_grenze($cfg))) {
+                $b[] = gesund_b_stumm($stumm);
+            }
+            $b[] = bm_gesund_waechter();
+            $preis = bm_haus_preis_lesen();
+            if (!empty($cfg['spotladen_ein']) && (!isset($preis['lage']) || $preis['lage'] !== 'haus')) {
+                $b[] = array(6, bm_t('GESUND.PREIS_FEHLT'));
+            }
+            $aus = bm_ausgleich_lesen();
+            if (!empty($cfg['ausgleich_ein']) && !empty($aus['laeuft'])) {
+                $b[] = array(6, sprintf(bm_t('GESUND.AUSGLEICH'), gesund_dauer(time() - (int) $aus['start'])));
             }
         }
     }
-    if (!empty($cfg['befehle_mqtt_ein']) && !empty($cfg['mqtt_ein'])) {
-        list($bl) = bm_bruecke_lage();
-        if ($bl === false) {
-            $warn[] = bm_t('HEALTH.BRUECKE');
-        }
-    }
-    $nm = $p['datadir'] . '/waechter_neustart';
-    if (is_file($nm) && $jetzt - (int) @filemtime($nm) < 86400) {
-        $warn[] = bm_t('HEALTH.WAECHTER');
-    }
-    if (!$geraete) {
-        $hinweis[] = bm_t('HEALTH.KEIN_SPEICHER');
-    }
-    if (!empty($cfg['spotladen_ein'])) {
-        $hp = bm_haus_preis_lesen();
-        if (!isset($hp['lage']) || $hp['lage'] !== 'haus') {
-            $hinweis[] = sprintf(bm_t('HEALTH.PREIS_SCHWEIGT'), isset($hp['lage']) ? (string) $hp['lage'] : '-');
-        }
-    }
-    $ag = bm_ausgleich_lesen();
-    if (!empty($cfg['ausgleich_ein']) && !empty($ag['laeuft'])) {
-        $hinweis[] = sprintf(bm_t('HEALTH.AUSGLEICH'), (int) round(($jetzt - (int) $ag['start']) / 60));
-    }
-    list($nl, $nf) = bm_v2_noncached_lage($cfg);
-    if ($nl === 'fehlt') {
-        $hinweis[] = sprintf(bm_t('HEALTH.NONCACHED'), implode(', ', $nf));
-    }
-    if ($fehler) {
-        return array(3, implode(' | ', array_merge($fehler, $warn)));
-    }
-    if ($warn) {
-        return array(4, implode(' | ', $warn));
-    }
-    if ($hinweis) {
-        return array(6, implode(' | ', $hinweis));
-    }
-    return array(5, sprintf(bm_t('HEALTH.GUT'), count($geraete), $alter < 0 ? '-' : (string) $alter));
+    $mqtt = !empty($cfg['mqtt_ein']);
+    return array('bereit' => (bool) $geraete, 'befunde' => $b, 'gut' => gesund_gut('ABRUF', $jung),
+        'mqtt' => $mqtt ? 'udp' : '', 'haken' => $mqtt ? bm_v2_haken_soll($cfg) : null);
 }
 
 /* ==================================================================

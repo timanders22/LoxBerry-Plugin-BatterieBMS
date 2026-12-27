@@ -24,9 +24,10 @@ function bm_pruefungen()
     $pid = bm_dienst_pid();
     /* O4 (Durchgang 29.09.2026): "bewusst angehalten" ist kein Befund -
      * grau, wie im Hausstandard (Klasse 8). Rot nur, wenn er laufen soll. */
-    $zeilen[] = bm_pruefzeile($pid > 0 ? 1 : (bm_dienst_soll() ? 0 : -1), bm_t('TEST.F_DIENST'),
+    $steht = bm_dienst_soll() || bm_start_gescheitert();
+    $zeilen[] = bm_pruefzeile($pid > 0 ? 1 : ($steht ? 0 : -1), bm_t('TEST.F_DIENST'),
         $pid > 0 ? bm_t('TEST.A_DIENST_LAEUFT') . ' ' . $pid
-                 : (bm_dienst_soll() ? bm_t('TEST.A_DIENST_SOLL_TOT') : bm_t('TEST.A_DIENST_GESTOPPT')));
+                 : ($steht ? bm_t('TEST.A_DIENST_SOLL_TOT') : bm_t('TEST.A_DIENST_GESTOPPT')));
 
     /* Laeuft der Dauerlaeufer nur EINMAL?
      *

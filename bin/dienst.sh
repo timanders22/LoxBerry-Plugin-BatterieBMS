@@ -142,6 +142,8 @@ PLOG="$LBHOMEDIR/log/plugins/$PNAME"
 PCONFIG="$LBHOMEDIR/config/plugins/$PNAME"
 PID="$PDATA/dienst.pid"
 SOLL="$PDATA/soll_laufen"
+# Der letzte Start ist gescheitert (Unixzeit).
+GESCHEITERT="$PDATA/start_gescheitert"
 # Die Marke "Aktualisierung laeuft". Sie liegt NEBEN dem Datenordner, weil
 # purge_installation data/plugins/<ordner>/ zwischen preupgrade.sh und
 # postinstall.sh restlos abraeumt (Regeln/06) - im Ordner waere sie genau dann
@@ -412,7 +414,12 @@ marke_gilt() {
     MA=$((MJ - 10#$MI))
     [ "$MA" -ge -300 ] && [ "$MA" -lt 3600 ]
 }
-MARKE_TEXT="Eine Aktualisierung dieses Plugins laeuft - es wird jetzt kein Dienst gestartet. postinstall.sh startet ihn am Ende selbst, falls er vorher lief."
+MARKE_TEXT="Eine Aktualisierung dieses Plugins laeuft - es wird jetzt kein Dienst gestartet. Lief er vorher und wurde er seitdem nicht angehalten, startet ihn die Installation am Ende selbst; sonst danach erneut starten."
+
+start_gescheitert() {
+    mkdir -p "$(dirname "$GESCHEITERT")" 2>/dev/null
+    { date +%s > "$GESCHEITERT"; } 2>/dev/null
+}
 
 starten() {
     # C7 (Durchgang 29.09.2026): Doppelstart-Sperre, Bauart AudiConnect 0.9.22.
@@ -437,6 +444,7 @@ starten() {
         # Nummer ist argumentweise geprueft - eine ungepruefte Nummer aus einer
         # Mustersuche darf hier nie hinein.
         echo "$ERSTE" > "$PID" 2>/dev/null
+        rm -f "$GESCHEITERT" "$PDATA.upgrade_anfang/merker/"*
         echo "laeuft bereits (PID $ERSTE)"
         return 0
     fi
@@ -451,10 +459,12 @@ starten() {
     fi
     if ! command -v php >/dev/null 2>&1; then
         echo "FEHLER: PHP nicht gefunden - ohne PHP laeuft der Dienst nicht."
+        start_gescheitert
         return 1
     fi
     if [ ! -f "$SKRIPT" ]; then
         echo "FEHLER: $SKRIPT fehlt. Plugin neu installieren."
+        start_gescheitert
         return 1
     fi
     if [ ! -f "$PCONFIG/batteriebms.json" ]; then
@@ -468,7 +478,7 @@ starten() {
     # der erneute Versuch die sicherere Richtung. Die Protokollflut, vor der
     # die Regel warnt, verhindert die 600-s-Bremse im Waechterzweig (B31).
     #
-    # Hier, und nur hier, werden Daten- und Protokollordner angelegt (H3, H4).
+    # Daten- und Protokollordner erst nach der Markenpruefung anlegen (H3, H4).
     mkdir -p "$PDATA" "$PLOG" 2>/dev/null
     touch "$SOLL"
     # Die Ausgabe des Dienstes geht in die Startdatei, NICHT in das Protokoll:
@@ -479,11 +489,13 @@ starten() {
     echo $! > "$PID"
     sleep 1
     if laeuft; then
+        rm -f "$GESCHEITERT" "$PDATA.upgrade_anfang/merker/"*
         echo "gestartet (PID $(cat "$PID"))"
         return 0
     fi
     echo "FEHLER: Start fehlgeschlagen - siehe $STARTLOG und $LOGDATEI"
     rm -f "$PID"
+    start_gescheitert
     return 1
 }
 
@@ -538,7 +550,8 @@ aufloesbare_zwaenge() {
 }
 
 anhalten() {
-    rm -f "$SOLL"
+    rm -f "$SOLL" "$GESCHEITERT"
+    [ -n "${UPGD_LAEUFT:-}" ] || rm -f "$PDATA.upgrade_anfang/merker/"* "$PDATA.upgrade_daten/daten/soll_laufen" "$PCONFIG.laeuft"
     # ALLE eigenen Dienste, nicht nur den aus der PID-Datei. Ein Waise ohne
     # PID-Datei haelt sonst die Modbus-Verbindung, und der neu gestartete
     # Dienst kommt nicht mehr an das Geraet heran.

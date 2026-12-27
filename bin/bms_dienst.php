@@ -2876,6 +2876,7 @@ function bm_dienst_schleife($einmal = false)
 
 function bm_selbsttest()
 {
+    $GLOBALS['bm_ohne_protokoll'] = true;
     $p = bm_paths();
     $cfg = bm_config();
     $geraete = bm_geraete();
