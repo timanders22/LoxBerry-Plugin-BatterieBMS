@@ -913,6 +913,8 @@ function bm_soll_schreiben($nr, $aktion, $watt, $quelle = '', array $zusatz = ar
     if (isset($zusatz['ruecknahme']) && is_array($zusatz['ruecknahme'])) {
         $d['ruecknahme'] = $zusatz['ruecknahme'];
     }
+    clearstatcache();
+    if (!is_file(bm_soll_datei($nr))) { meld_merker_schreiben(bm_zwang_merker_datei($nr), ''); }     // ein neuer Zwang darf wieder melden
     return bm_json_schreiben(bm_soll_datei($nr), $d);
 }
 
@@ -1040,6 +1042,7 @@ function bm_zwang_verwaist(array $geraete, $immer = false)
         $letzter[$nr] = time();
         list($ok, $meld) = bm_zwang_verwaist_zuruecknehmen($nr, $soll);
         if ($ok) {
+            bm_ausgleich_ende($soll, 'der Speicher steht nicht mehr unter dieser Nummer in der Liste');
             bm_soll_loeschen($nr);
             unset($letzter[$nr]);
             bm_log($name . ' (Sollwertdatei Nummer ' . (int) $nr . '): der Speicher steht nicht mehr '
@@ -1064,8 +1067,6 @@ function bm_soll_loeschen($nr)
 {
     @unlink(bm_soll_datei($nr));
     bm_nachhol_loeschen($nr);
-    // a1: der Zwang ist vorbei - ein neuer darf wieder melden.
-    @unlink(bm_zwang_merker_datei($nr));
 }
 
 /* ------------------------------------------------------------------
@@ -1076,10 +1077,10 @@ function bm_soll_loeschen($nr)
  * Protokoll (bm_log_gebremst(), hoechstens alle 15 min). Wer nicht ins
  * Protokoll sieht, erfuhr nicht, dass der Speicher womoeglich im Zwang
  * steht. Jetzt geht zusaetzlich EINE LoxBerry-Benachrichtigung hinaus
- * (roter Punkt am Plugin-Symbol) - hoechstens eine je Zwang: der Merker
- * zwang_gemeldet_geraetN.json lebt so lange wie die Sollwertdatei
- * soll_geraetN.json und faellt mit ihr (bm_soll_loeschen(),
- * bm_zwang_merker_aufraeumen()). Ein Zwang ist also alles vom Setzen bis
+ * (roter Punkt am Plugin-Symbol) - hoechstens eine je Zwang: den Merker
+ * zwang_gemeldet_geraetN.json leert erst der naechste Zwang
+ * (bm_soll_schreiben() ohne bestehende Sollwertdatei soll_geraetN.json).
+ * Ein Zwang ist also alles vom Setzen bis
  * zur gelungenen Ruecknahme, auch wenn Lebenszeichen ihn zwischendurch
  * auffrischen. Totmannzeit 0 (abgeschaltet) meldet nie - dann gibt es
  * keine Frist.
@@ -1092,18 +1093,6 @@ function bm_soll_loeschen($nr)
 function bm_zwang_merker_datei($nr)
 {
     return bm_paths()['datadir'] . '/zwang_gemeldet_geraet' . (int) $nr . '.json';
-}
-
-/** a1: Merker ohne Sollwertdatei wegraeumen - der Zwang ist auf einem
- *  anderen Weg zu Ende gegangen (Update, Hand, verwaister Zwang). */
-function bm_zwang_merker_aufraeumen()
-{
-    foreach ((array) glob(bm_paths()['datadir'] . '/zwang_gemeldet_geraet*.json') as $datei) {
-        if (preg_match('/zwang_gemeldet_geraet([0-9]{1,3})\.json$/', $datei, $m)
-            && !is_file(bm_soll_datei((int) $m[1]))) {
-            @unlink($datei);
-        }
-    }
 }
 
 /**
@@ -1127,7 +1116,32 @@ function bm_benachrichtigen($schwere, $text)
     $aus = array();
     $rc = 1;
     @exec($befehl . ' 2>&1', $aus, $rc);
-    return array($rc === 0, bm_text_sauber(implode(' ', $aus), 200));
+    $aus = implode(' ', $aus);
+    return array(strpos($aus, 'ABLEGEN') !== false && in_array($rc, array(0, 124, 137), true), bm_text_sauber($aus, 200));
+}
+
+/** Eine Benachrichtigung ($neu: Schwere, Text), die sich ablegen laesst oder wiederkommt: nach einer Minute, dann in doppelten Abstaenden bis 15 Minuten,
+ *  hoechstens zwoelf Stunden lang. Ohne $neu in jedem Takt. */
+function bm_glocke($neu = null)
+{
+    $f = bm_paths()['datadir'] . '/glocke_offen.json';
+    $alt = meld_merker_lesen($f);
+    $offen = (array) json_decode($alt, true);
+    if ($neu) { $offen[] = array($neu[0], $neu[1], time(), 0); }
+    $noch = array();
+    $fehl = false;
+    foreach ($offen as $e) {
+        list($schwere, $text, $seit, $zuletzt) = $e;
+        $jetzt = time();
+        if ($fehl || abs($jetzt - $zuletzt) < min(900, max(60, $zuletzt - $seit))) {
+            $noch[] = $e;
+        } elseif ($jetzt - $seit <= 43200 && !bm_benachrichtigen($schwere, $text)[0]) {
+            $fehl = true;
+            $noch[] = array($schwere, $text, $seit, $jetzt);
+        }
+    }
+    $text = $noch ? (string) json_encode($noch, JSON_INVALID_UTF8_SUBSTITUTE) : '';
+    if ($text !== $alt) { meld_merker_schreiben($f, $text, 0600); }
 }
 
 /**
@@ -1142,11 +1156,11 @@ function bm_zwang_melden($nr, $name, array $soll, $alter, $grund)
         return false;
     }
     $datei = bm_zwang_merker_datei($nr);
-    $merker = bm_json_lesen($datei);
-    if (is_array($merker) && !empty($merker['gemeldet'])) {
+    $merker = json_decode(meld_merker_lesen($datei), true);
+    if (!empty($merker['gemeldet'])) {
         return false;       // schon gemeldet - hoechstens eine je Zwang
     }
-    if (is_array($merker) && isset($merker['versuch']) && time() - (int) $merker['versuch'] < 900) {
+    if (isset($merker['versuch']) && time() - (int) $merker['versuch'] < 900) {
         return false;       // Ablegen gescheitert - erst nach 15 min erneut
     }
     $zwang = bm_text_sauber((string) $soll['aktion'], 20) . ':'
@@ -1154,7 +1168,7 @@ function bm_zwang_melden($nr, $name, array $soll, $alter, $grund)
     $text = sprintf(bm_t('DIENST.ZWANG_MELDUNG'), bm_text_sauber((string) $name, 64), (int) $nr,
         $zwang, (int) $alter, bm_text_sauber((string) $grund, 200));
     list($ok, $aus) = bm_benachrichtigen(3, $text);
-    bm_json_schreiben($datei, array('gemeldet' => $ok ? 1 : 0, 'versuch' => time(), 'zwang' => $zwang));
+    meld_merker_schreiben($datei, json_encode(array('gemeldet' => $ok ? 1 : 0, 'versuch' => time(), 'zwang' => $zwang)));
     bm_log($name . ': offener Zwang ' . $zwang . ' seit ' . (int) $alter . ' s - '
         . ($ok ? 'LoxBerry-Benachrichtigung abgelegt (einmal je Zwang).'
                : 'die LoxBerry-Benachrichtigung liess sich NICHT ablegen (' . $aus
@@ -1242,7 +1256,8 @@ function bm_gesperrt($nr, array &$ausfall)
     if (!isset($ausfall[$nr]) || $ausfall[$nr]['zahl'] < BM_SPERRE_AB) {
         return false;
     }
-    return (time() - $ausfall[$nr]['ts']) < BM_SPERRE_DAUER;
+    $her = time() - $ausfall[$nr]['ts'];
+    return $her >= 0 && $her < BM_SPERRE_DAUER;
 }
 
 function bm_ausfall_merken($nr, array &$ausfall, $text)
@@ -1331,6 +1346,7 @@ function bm_durchlauf(&$letzteZellen, array &$ausfall = array())
                 $bm_ausfall_gemeldet[$nr] = time();
                 $bm_ausfall_jetzt[] = (int) $nr;
             }
+            bm_ansage_alarm($nr, (string) $g['name'], $eintrag, $cfg);
             $abbild['geraete'][$nr] = $eintrag;
             continue;
         }
@@ -1481,7 +1497,6 @@ function bm_durchlauf(&$letzteZellen, array &$ausfall = array())
         if ($gruende) {
             bm_log_gebremst('alarm' . $nr, $g['name'] . ': ' . implode(' | ', $gruende), 1800);
         }
-        bm_ansage_alarm($nr, (string) $g['name'], $eintrag, $cfg);     // 0.9.40
 
         // Sollwert und Totmannschaltung
         $soll = bm_soll_lesen($nr);
@@ -1513,6 +1528,7 @@ function bm_durchlauf(&$letzteZellen, array &$ausfall = array())
                 list($okF, $meldF) = bm_steuern($g, $pr, 'automatik', 0);
                 bm_gleichwert_nachher($nr, 'automatik', 0, false);   // X-7
                 if ($okF) {
+                    bm_ausgleich_ende($soll, 'Ladezustand ' . $eintrag['SOC'] . ' % erreicht');
                     bm_soll_loeschen($nr);
                     bm_log($g['name'] . ': der Ladezustand hat das Fenster verlassen, der Zwang '
                         . $soll['aktion'] . ':' . (int) $soll['watt'] . ' ist zurueckgenommen - '
@@ -1545,11 +1561,12 @@ function bm_durchlauf(&$letzteZellen, array &$ausfall = array())
                 $bm_tg = ($bm_tc === 'TEMP_MIN') ? (int) $cfg['temp_min'] : (int) $cfg['temp_max'];
                 $bm_zw = $soll['aktion'] . ':' . (int) $soll['watt'];
                 if ($okT) {
+                    bm_ausgleich_ende($soll, 'Temperaturschutz');
                     bm_soll_loeschen($nr);
                     $bm_rt = sprintf(bm_t('DIENST.TEMP_RUECK'), $g['name'], bm_temp_zahl($bm_tw),
                         $bm_tc === 'TEMP_MIN' ? '<' : '>', $bm_tg, $bm_zw);
                     bm_log($bm_rt . ' ' . $meldT);
-                    bm_benachrichtigen(3, $bm_rt);
+                    bm_glocke(array(3, $bm_rt));
                     $soll = array();
                 } else {
                     bm_log_gebremst('temp_rueck' . $nr, sprintf(bm_t('DIENST.TEMP_RUECK_FEHL'), $g['name'],
@@ -1581,6 +1598,7 @@ function bm_durchlauf(&$letzteZellen, array &$ausfall = array())
                  * behauptete die Ruecknahme und haengte den Fehlertext als
                  * Beiwerk an. */
                 if ($ok) {
+                    bm_ausgleich_ende($soll, 'der Dienst stand laenger als die Totmannzeit');
                     bm_soll_loeschen($nr);
                     bm_log($g['name'] . ': Totmannschaltung nach ' . $alterSoll
                         . ' s ohne Lebenszeichen - zurueck in die Automatik. ' . $meldung);
@@ -1643,9 +1661,11 @@ function bm_durchlauf(&$letzteZellen, array &$ausfall = array())
             $eintrag['zell_ts'] = (!$bm_kz && $eintrag['ok']) ? time()
                 : (isset($vorher[$nr]['zell_ts']) ? (int) $vorher[$nr]['zell_ts'] : 0);
         }
+        bm_ansage_alarm($nr, (string) $g['name'], $eintrag, $cfg);
         $eintrag['ALTER'] = 0;
         $abbild['geraete'][$nr] = $eintrag;
     }
+    bm_ansage_alarm_leer($cfg);
 
     /* C4: Zwaenge, die kein Eintrag der Liste mehr traegt - der Speicher
      * wurde entfernt, die Liste ist aufgerueckt, oder die Konfiguration ist
@@ -1655,7 +1675,7 @@ function bm_durchlauf(&$letzteZellen, array &$ausfall = array())
      * Anschrift zurueckgenommen, nicht erst nach der Totmannzeit. Geht das
      * nicht, wird es laut gemeldet - Protokoll und Zustand (Reiter
      * Einstellungen, "Letzte Stoerung") -, und die Datei bleibt liegen. */
-    bm_zwang_merker_aufraeumen();   // a1
+    bm_glocke();
     $verwaist = bm_zwang_verwaist($geraete);
     if ($verwaist !== '') {
         $stoerung = $verwaist;
@@ -2418,6 +2438,19 @@ function bm_soll_eigen($soll, $quelle)
     return is_array($soll) && isset($soll['aktion']) && isset($soll['quelle']) && (string) $soll['quelle'] === $quelle;
 }
 
+/** Warum der Dienst den Zwang des Ausgleichsladens selbst beendet hat. Mit $soll merken (nur Quelle "Ausgleich"), ohne lesen und leeren. */
+function bm_ausgleich_ende($soll = null, $grund = '')
+{
+    static $g = '';
+    if ($soll !== null) {
+        if (bm_soll_eigen($soll, BM_AUSGLEICH_QUELLE)) { $g = (string) $grund; }
+        return '';
+    }
+    $aus = $g;
+    $g = '';
+    return $aus;
+}
+
 /** Das Spotpreis-Laden je Durchlauf. Schreibt spotladen.json (Lage fuer MQTT, Reiter Test, healthcheck) und
  *  haus_strompreis.json (Zustand der Preisquelle, ohne Zugangsdaten). */
 function bm_spotladen_lauf(array $cfg, array $hv, &$letzteSchreibzeit, &$sofortAbruf)
@@ -2563,11 +2596,14 @@ function bm_spot_schreiben(array $z)
  * Hoechstdauer, Temperaturschutz, Speicher stumm laenger als
  * bm_ok_grenze(), Haken aus; ein Befehl von aussen ersetzt die Sollwertdatei
  * -> abgebrochen, ohne etwas zurueckzunehmen (der fremde Zwang gewinnt).
+ * Fehlt sie ganz, nennt der Abbruch, warum der Dienst sie selbst geloescht hat.
  * soc_max gilt fuer die Quelle "Ausgleich" nicht (Ziel 100 %, E-E20).
  * ================================================================== */
 function bm_ausgleich_lauf(array $cfg, &$letzteSchreibzeit, &$sofortAbruf)
 {
+    static $gehalten = 0;     // Nummer, deren Zwang dieser Prozess selbst gesehen oder gesetzt hat
     $jetzt = time();
+    $ende = bm_ausgleich_ende();
     $a = bm_ausgleich_lesen();
     $a += array('laeuft' => 0, 'geraet' => 0, 'start' => 0, 'letzter' => 0, 'ueber' => 0, 'unter' => 0,
                 'zell_ts' => 0, 'wert' => -1, 'grund' => 'aus', 'abbruch' => 0);
@@ -2587,8 +2623,12 @@ function bm_ausgleich_lauf(array $cfg, &$letzteSchreibzeit, &$sofortAbruf)
         $abbruch = '';
         if (!bm_soll_eigen($soll, BM_AUSGLEICH_QUELLE)) {
             $abbruch = 'Befehl von aussen - der fremde Zwang hat Vorrang';
+            if (!$soll || !isset($soll['aktion'])) {
+                if ($ende !== '') { $abbruch = $ende; } elseif ($gehalten !== $nr) { $abbruch = 'Dienst neu gestartet'; }
+            }
             $zurueck = false;
         } else {
+            $gehalten = $nr;
             $zurueck = true;
             list($tc) = bm_temp_schutz('laden', $e, $cfg, bm_temp_frisch($e, $cfg));
             if (empty($cfg['ausgleich_ein'])) {
@@ -2618,7 +2658,7 @@ function bm_ausgleich_lauf(array $cfg, &$letzteSchreibzeit, &$sofortAbruf)
                 : sprintf(bm_t('DIENST.AUSGLEICH_ENDE'), $nr, $dl['mv'] !== null ? (int) $dl['mv'] : -1,
                     (int) round(($jetzt - (int) $a['start']) / 60));
             bm_log($t . ($ok ? '' : ' Ruecknahme FEHLGESCHLAGEN: ' . $meld));
-            bm_benachrichtigen(6, $t);
+            bm_glocke(array(6, $t));
             bm_ansage_ausgleich($nr, 'SATZ_AUSGLEICH_ENDE');     // 0.9.40
             $a = array_merge($a, array('laeuft' => 0, 'letzter' => $jetzt, 'wert' => 0, 'grund' => 'beendet',
                                        'abbruch' => 0, 'ueber' => 0, 'unter' => 0));
@@ -2629,7 +2669,7 @@ function bm_ausgleich_lauf(array $cfg, &$letzteSchreibzeit, &$sofortAbruf)
             }
             $t = sprintf(bm_t('DIENST.AUSGLEICH_ABBRUCH'), $nr, $abbruch);
             bm_log($t);
-            bm_benachrichtigen(6, $t);
+            bm_glocke(array(6, $t));
             bm_ansage_ausgleich($nr, 'SATZ_AUSGLEICH_ABBRUCH');     // 0.9.40
             $a = array_merge($a, array('laeuft' => 0, 'letzter' => $jetzt, 'wert' => 2, 'grund' => $abbruch,
                                        'abbruch' => 1, 'ueber' => 0, 'unter' => 0));
@@ -2685,12 +2725,13 @@ function bm_ausgleich_lauf(array $cfg, &$letzteSchreibzeit, &$sofortAbruf)
                 'watt' => (int) $cfg['ausgleich_watt'], 'quelle' => BM_AUSGLEICH_QUELLE), $letzteSchreibzeit,
                 $sofortAbruf);
             if ((int) $ok === 1) {
+                $gehalten = $ziel;
                 $t = $dl['turm'] > 0
                     ? sprintf(bm_t('DIENST.AUSGLEICH_START_TURM'), $ziel, (int) $dl['mv'], (int) $dl['turm'],
                         (int) $cfg['ausgleich_watt'])
                     : sprintf(bm_t('DIENST.AUSGLEICH_START'), $ziel, (int) $dl['mv'], (int) $cfg['ausgleich_watt']);
                 bm_log($t);
-                bm_benachrichtigen(6, $t);
+                bm_glocke(array(6, $t));
                 $a = array_merge($a, array('laeuft' => 1, 'geraet' => $ziel, 'start' => $jetzt, 'wert' => 1,
                                            'grund' => 'laeuft', 'abbruch' => 0, 'unter' => 0));
             } else {
@@ -2707,7 +2748,7 @@ function bm_ausgleich_schreiben(array $a)
 {
     $js = json_encode($a, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     if (is_string($js)) {
-        bm_datei_schreiben(bm_paths()['datadir'] . '/ausgleich.json', $js, 0644);
+        meld_merker_schreiben(bm_paths()['datadir'] . '/ausgleich.json', $js);
     }
 }
 

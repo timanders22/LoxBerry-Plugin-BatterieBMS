@@ -2115,6 +2115,35 @@ function bm_config_vervollstaendigen()
     return $fehlend;
 }
 
+/** Woran die Meldungen einen Speicher wiedererkennen: seine Anschrift. Die Nummer wandert, wenn eine Zeile der Liste wegfaellt. */
+function bm_meld_kennung($g)
+{
+    $a = array();
+    foreach (array('ip', 'geraetedatei', 'port', 'unit') as $k) { $a[] = isset($g[$k]) && is_scalar($g[$k]) ? trim((string) $g[$k]) : ''; }
+    if ($a[0] . $a[1] === '' || $a[2] === '' || $a[3] === '') { $a[] = isset($g['profil']) && is_scalar($g['profil']) ? (string) $g['profil'] : ''; }
+    return 'g' . substr(md5(implode('|', $a)), 0, 8);
+}
+
+/** Rueckt ein Geraet auf eine andere Nummer oder bekommt eine Nummer ein anderes Geraet, zieht das unter der Nummer Gemerkte mit.
+ *  $vor, $nach: Nummer => Anschrift, $dateien: Pfade mit %d. */
+function bm_merker_umziehen(array $vor, array $nach, array $dateien)
+{
+    $inhalt = array();
+    $weg = array_diff_assoc($vor, $nach);
+    $dazu = array_diff_assoc($nach, $vor);
+    foreach ($weg + $dazu as $n => $a) {
+        foreach ($dateien as $f) {
+            if (isset($weg[$n])) { $inhalt[$a][$f] = meld_merker_lesen(sprintf($f, $n)); }
+            meld_merker_schreiben(sprintf($f, $n), '');
+        }
+    }
+    foreach ($dazu as $n => $a) {
+        foreach (isset($inhalt[$a]) ? $inhalt[$a] : array() as $f => $text) {
+            if ($text !== '') { meld_merker_schreiben(sprintf($f, $n), $text, 0600); }
+        }
+    }
+}
+
 function bm_config_speichern($cfg, $lade_behalten = true)
 {
     $p = bm_paths();
@@ -2131,10 +2160,15 @@ function bm_config_speichern($cfg, $lade_behalten = true)
             $cfg['ansicht_token'] = bm_token_erzeugen();
         }
     }
+    $bisher = bm_config(false);
+    $eben_ein = !empty($cfg['wache_lb_melden']) && empty($bisher['wache_lb_melden']);
     // Die Konfiguration enthaelt das Aktionstoken - deshalb 0600, nicht 0644.
     if (!bm_json_schreiben($p['config'], $cfg, 0600)) {
         return false;
     }
+    $liste = function ($c) { $l = array(); foreach (isset($c['geraete']) ? array_values((array) $c['geraete']) : array() as $i => $g) { $l[$i + 1] = bm_meld_kennung($g); } return $l; };
+    bm_merker_umziehen($liste($bisher), $liste($cfg), array($p['datadir'] . '/schreiber_geraet%d.json', $p['datadir'] . '/wache_runde_geraet%d'));
+    if ($eben_ein) { foreach (bm_geraete() as $nr => $g) { meld_merker_schreiben(bm_wache_runde_datei($nr), '|', 0600); } }     // '|': eingeschaltet, noch niemand genannt
     /* Die Zweitschrift wird NUR mitgezogen, wenn der geschriebene Stand das
      * Geheimnis wirklich traegt (B02). Sonst ueberschreibt eine
      * Werkseinstellung, die gerade erst aus einem Fehler entstanden ist, die
@@ -3584,8 +3618,8 @@ function bm_befehl_antworten(array $kennungen, $wartezeit)
  *     Schreiber neu ist, sonst hoechstens eine je Fenster,
  *   - in der Antwort (;SCHREIBER=n, hinten angehaengt),
  *   - im Reiter Test (die Schreiber der letzten 24 h),
- *   - bei einer neuen Runde und nur mit wache_lb_melden (ab Werk aus) als
- *     LoxBerry-Meldung.
+ *   - nur mit wache_lb_melden (ab Werk aus) als LoxBerry-Meldung, wenn in der
+ *     Runde ein Schreiber steht, der noch nicht gemeldet ist (bm_wache_lb_runde()).
  * Abgewiesen wird dadurch NICHTS (melden ab Werk an, Entscheidung Nr. 25).
  *
  * FUEHRUNG (fuehrung: beide | loxone | evcc; ab Werk beide = wie bis 0.9.33).
@@ -3897,6 +3931,26 @@ function bm_wache_fortschreiben(array $m, $von, $ip, $rolle, $art, $abgewiesen, 
                  array_values($fenster), $melden, $neu);
 }
 
+/** Die gemeldeten Schreiber der Wache, im Datenordner: sie ueberstehen Neustart und Update. */
+function bm_wache_runde_datei($nr)
+{
+    return bm_paths()['datadir'] . '/wache_runde_geraet' . (int) $nr;
+}
+
+/**
+ * Die mit einer LoxBerry-Meldung schon genannten Schreiber; $neu ergaenzt sie. $f: bm_wache_runde_datei(), $m: der
+ * fortgeschriebene Merker. Vergessen werden sie, wenn die Meldung aus ist (!$an) oder 24 h lang nur ein Schreiber da war.
+ */
+function bm_wache_lb_runde($f, $an, array $m, $jetzt, array $neu = array())
+{
+    $alt = meld_merker_lesen($f);
+    $x = empty($m['schreiber']) ? array() : reset($m['schreiber']);
+    $allein = isset($x['erst']) && count($m['schreiber']) < 2 && $jetzt - (int) $x['erst'] >= BM_WACHE_AUFBEWAHREN_S;
+    $l = $an && !$allein ? array_slice(array_unique(array_merge(array_filter(explode('|', $alt)), $neu)), -50) : array();
+    if (implode('|', $l) !== $alt) { meld_merker_schreiben($f, implode('|', $l), 0600); }
+    return $l;
+}
+
 /** Die Schreiber einer Runde als Text fuer Protokoll und Meldung. */
 function bm_wache_text(array $fenster)
 {
@@ -3935,7 +3989,7 @@ function bm_shell_arg($s)
     return "'" . str_replace("'", "'\\''", str_replace("\0", '', (string) $s)) . "'";
 }
 
-/** Eine neue Runde als LoxBerry-Meldung (nur mit wache_lb_melden), ueber
+/** LoxBerry-Meldung der Wache (nur mit wache_lb_melden), ueber
  *  bin/bm_notify.php wie die Meldung des Dienstes bei offenem Zwang. Laeuft
  *  erst, wenn der Merker wieder frei ist; hoechstens 10 s. */
 function bm_wache_lb_melden($text)
@@ -3954,11 +4008,12 @@ function bm_wache_lb_melden($text)
     $a = array();
     $rc = 1;
     @exec($befehl . ' 2>&1', $a, $rc);
-    if ($rc !== 0) {
+    $ok = strpos(implode(' ', $a), 'ABLEGEN') !== false && in_array($rc, array(0, 124, 137), true);
+    if (!$ok) {
         bm_log_gebremst('wache_lb', 'Schreiber-Wache: die LoxBerry-Meldung liess sich nicht ablegen ('
             . bm_text_sauber(implode(' ', $a), 200) . ').', 3600);
     }
-    return $rc === 0;
+    return $ok;
 }
 
 /**
@@ -3973,6 +4028,8 @@ function bm_wache_merken($nr, $von, $ip, $rolle, $art, $abgewiesen, array $w)
     $fenster_s = 60 * (int) $w['wache_fenster_min'];
     $jetzt = time();
     $f = bm_wache_datei($nr);
+    $gesagt_datei = bm_wache_runde_datei($nr);
+    $an = (int) $w['wache_lb_melden'] === 1;
     $erg = null;
     $fh = bm_wache_oeffnen($f);
     if ($fh !== false) {
@@ -3997,10 +4054,12 @@ function bm_wache_merken($nr, $von, $ip, $rolle, $art, $abgewiesen, array $w)
             }
             list($m2, $fenster, $melden, $neu) = bm_wache_fortschreiben($m, $von, $ip, $rolle, $art,
                 $abgewiesen, $jetzt, $fenster_s);
+            $m2['lb_datei'] = 1;     // ohne dieses Feld ist die Runde im Merker schon gemeldet
             $inhalt = (string) json_encode($m2);
             if ($inhalt !== '' && ftruncate($fh, 0) && rewind($fh)
                     && fwrite($fh, $inhalt) === strlen($inhalt) && fflush($fh)) {
-                $erg = array($fenster, $melden, $neu);
+                $erg = array($fenster, $melden, bm_wache_lb_runde($gesagt_datei, $an, $m2, $jetzt,
+                    empty($m['lb_datei']) && !empty($m['runde']) && meld_merker_lesen($gesagt_datei) === '' ? explode('|', (string) $m['runde']) : array()));
             }
             flock($fh, LOCK_UN);
         }
@@ -4020,16 +4079,15 @@ function bm_wache_merken($nr, $von, $ip, $rolle, $art, $abgewiesen, array $w)
         @unlink($merk);
         bm_log('Schreiber-Wache, Speicher ' . $nr . ': der Merker ist wieder lesbar.');
     }
-    list($fenster, $melden, $neu) = $erg;
+    list($fenster, $melden, $gesagt) = $erg;
     $aus['anzahl'] = count($fenster);
     if ($melden) {
         $text = 'Schreiber-Wache, Speicher ' . $nr . ': ' . count($fenster) . ' Schreiber in den letzten '
               . (int) $w['wache_fenster_min'] . ' min - ' . bm_wache_text($fenster)
               . ((int) $w['wache_sperren_ein'] === 1 ? '.' : '. Nichts abgewiesen (Sperren aus).');
         bm_log($text);
-        if ($neu && (int) $w['wache_lb_melden'] === 1) {
-            bm_wache_lb_melden($text);
-        }
+        $runde = explode('|', $m2['runde']);
+        if ($an && array_diff($runde, $gesagt) && bm_wache_lb_melden($text)) { bm_wache_lb_runde($gesagt_datei, true, $m2, $jetzt, $runde); }
     }
     return $aus;
 }
@@ -6700,7 +6758,7 @@ function bm_ansage_anlaesse()
 function bm_ansage_anlass_an($a, $cfg = null)
 {
     if ($cfg === null) { $cfg = bm_ansage_cfg(); }
-    return bm_ansage_anlass_sprache($a, $cfg) || meld_anlass_an(bm_meld_block($cfg), (string) $a);
+    return (bm_ansage_anlass_sprache($a, $cfg) && ansage_hoerbar(bm_tts($cfg), bm_ansage_regeln($cfg), bm_ansage_k())) || meld_anlass_an(bm_meld_block($cfg), (string) $a);
 }
 
 /** Ist der Haken dieses Anlasses fuer die ANSAGE gesetzt? (bis 0.9.57 hiess das bm_ansage_anlass_an()) */
@@ -6832,19 +6890,12 @@ function bm_ansage_warte($fn)
 {
     $d = bm_paths()['datadir'];
     if (!is_dir($d)) { @mkdir($d, 0775, true); }
-    $f = $d . '/ansage_warte.json';
-    $h = @fopen($f, 'c+');
-    if ($h === false) { return null; }
-    if (!flock($h, LOCK_EX)) { fclose($h); return null; }
+    $h = meld_auf($d . '/ansage_warte.json');
+    if ($h === null) { return null; }
     $alt = json_decode((string) stream_get_contents($h), true);
     list($neu, $erg) = call_user_func($fn, is_array($alt) ? $alt : array());
-    rewind($h);
-    ftruncate($h, 0);
-    fwrite($h, (string) json_encode($neu));
-    fflush($h);
-    flock($h, LOCK_UN);
+    meld_fuellen($h, $neu);
     fclose($h);
-    @chmod($f, 0600);
     return $erg;
 }
 
@@ -6940,11 +6991,11 @@ function bm_ansage_direkt($text, array $e = array(), $tts = null)
  * Der Sender: eigene Sperre, nimmt die Warteliste und spricht nach den Regeln. "aus" und "kein Ziel eingerichtet" hinterlassen keine Zeile;
  * ein gescheitertes Ziel genau eine je Aenderung (ab Werk EIN darf kein Protokoll vollaufen). Text und Token stehen nie im Protokoll.
  */
-function bm_ansage_senden($jetzt = null)
+function bm_ansage_senden($jetzt = null, $noch = 20)
 {
     $d = bm_paths()['datadir'];
     if (!is_dir($d)) { @mkdir($d, 0775, true); }
-    $fh = @fopen($d . '/ansage_senden.lock', 'c');
+    $fh = @fopen(meld_ort($d . '/ansage_senden.lock'), 'c');
     if ($fh === false || !flock($fh, LOCK_EX | LOCK_NB)) { return 'laeuft'; }
     $erg = 'nichts';
     $l = bm_ansage_warte(function ($alt) { return array(array(), $alt); });
@@ -6953,6 +7004,7 @@ function bm_ansage_senden($jetzt = null)
     foreach (is_array($l) ? $l : array() as $e) {
         if (is_array($e) && isset($e['zeit']) && $jetzt - (int) $e['zeit'] <= BM_ANSAGE_HOECHSTALTER) { $frisch[] = $e; }
     }
+    $frisch = meld_ueberholt($frisch);
     if ($frisch) {
         $conf = bm_ansage_cfg();
         bm_ansage_token_pflegen($conf);
@@ -6966,12 +7018,14 @@ function bm_ansage_senden($jetzt = null)
             $lage = $a['r']['stand'] === 1 ? 'gesprochen' : ansage_kurz($a['r']);
             if ($a['r']['stand'] === 1 || (string) @file_get_contents($merk) !== $lage) { bm_log('Ansage: ' . ansage_regel_kurz($a)); }
             @file_put_contents($merk, $lage);
-        } elseif ($a['regel'] !== 'AUS' && $a['regel'] !== 'KEIN_ZIEL') {
+        } elseif (!in_array($a['regel'], array('AUS', 'KEIN_ZIEL', 'KEIN_TEXT'), true)) {     // KEIN_TEXT: alles war nur fuer SignalBot
             bm_log('Ansage entfaellt: ' . ansage_regel_kurz($a));
         }
     }
     flock($fh, LOCK_UN);
     fclose($fh);
+    // was waehrend des Sendens dazukam, traf auf die Sperre
+    if ($noch > 0 && bm_ansage_warte(function ($alt) { return array($alt, count($alt)); })) { bm_ansage_senden($jetzt, $noch - 1); }
     return $erg;
 }
 
@@ -7029,50 +7083,126 @@ function bm_ansage_satz($art, $name, array $e, array $cfg)
     return sprintf(bm_t('ANSAGEPLUGIN.SATZ_' . strtoupper($art)), $name);
 }
 
-/** Welche Gruende liegen an? Dieselben Bedingungen wie bm_alarm(): Name => dringend. */
+/** Welche Gruende liegen an? Dieselben Bedingungen wie bm_alarm(): Name => 1. */
 function bm_ansage_arten(array $e, array $cfg)
 {
     $a = array();
-    if (empty($e['ok'])) { $a['stumm'] = false; }
+    if (empty($e['ok'])) { $a['stumm'] = 1; }
     $dl = bm_drift_lage($e, max(1, (int) $cfg['drift_warnung']));     // 0.9.49: je Turm
-    if ($dl['ueber']) { $a['drift'] = false; }
-    if (isset($e['FEHLER']) && is_numeric($e['FEHLER']) && (int) $e['FEHLER'] > 0) { $a['fehler'] = true; }
-    if (isset($e['WARNUNG']) && is_numeric($e['WARNUNG']) && (int) $e['WARNUNG'] > 0) { $a['warnung'] = false; }
-    if (isset($e['TMAX']) && is_numeric($e['TMAX']) && $e['TMAX'] > (int) $cfg['temp_max']) { $a['warm'] = true; }
-    if (isset($e['TMIN']) && is_numeric($e['TMIN']) && $e['TMIN'] < (int) $cfg['temp_min']) { $a['kalt'] = false; }
+    if ($dl['ueber']) { $a['drift'] = 1; }
+    if (isset($e['FEHLER']) && is_numeric($e['FEHLER']) && (int) $e['FEHLER'] > 0) { $a['fehler'] = 1; }
+    if (isset($e['WARNUNG']) && is_numeric($e['WARNUNG']) && (int) $e['WARNUNG'] > 0) { $a['warnung'] = 1; }
+    if (isset($e['TMAX']) && is_numeric($e['TMAX']) && $e['TMAX'] > (int) $cfg['temp_max']) { $a['warm'] = 1; }
+    if (isset($e['TMIN']) && is_numeric($e['TMIN']) && $e['TMIN'] < (int) $cfg['temp_min']) { $a['kalt'] = 1; }
     return $a;
 }
 
-/**
- * Aus dem Dienst, je Speicher und Durchlauf: Eintritt eines Grundes ansagen. Ein anhaltender Grund spricht nicht noch einmal; der Merker laeuft auch bei ausgeschalteter Ausgabe mit,
- * wer einschaltet, hoert den naechsten Eintritt. Ohne Merker (erster Lauf) wird nur gemerkt. Rueckgabe: die Zahl der gelegten Anlaesse.
- */
-function bm_ansage_alarm($nr, $name, array $e, array $cfg)
+/** Antwortet ein Speicher nicht mehr? Eine Regel fuer Meldung und Healthcheck: der letzte Erfolg ist aelter als bm_ok_grenze(), und der Dienst laeuft selbst laenger ($seit, -1 = unbekannt). */
+function bm_speicher_stumm($ok_ts, array $cfg, $seit, $jetzt = null)
 {
+    $jetzt = $jetzt === null ? time() : (int) $jetzt;
+    $g = bm_ok_grenze($cfg);
+    return ((int) $seit < 0 || (int) $seit > $g) && ((int) $ok_ts <= 0 || $jetzt - (int) $ok_ts > $g);
+}
+
+/** Die Gruende, ueber die dieser gelungene Abruf nichts sagt, weil sein Messwert fehlt. */
+function bm_ansage_ohne_wert(array $e)
+{
+    $o = array();
+    foreach (array('fehler' => 'FEHLER', 'warnung' => 'WARNUNG', 'warm' => 'TMAX', 'kalt' => 'TMIN') as $art => $feld) {
+        if (!isset($e[$feld]) || !is_numeric($e[$feld])) { $o[] = $art; }
+    }
+    if (bm_drift_lage($e)['mv'] === null) { $o[] = 'drift'; }
+    return $o;
+}
+
+/**
+ * Aus dem Dienst, je Speicher und Durchlauf: Eintritt eines Grundes ansagen. Ein anhaltender Grund spricht nur noch einmal, wenn sein Eintritt in die Sperre fiel (bm_meld_nachholen()). Ist kein Weg eingeschaltet, bleibt der Merker leer:
+ * wer einschaltet, hoert einen anhaltenden Grund einmal. Ohne Merker (allererster Lauf, Datei unlesbar) wird je Speicher nur gemerkt; ein spaeter eingetragener spricht gleich, ein ausgetragener wird vergessen. Ein gescheiterter Abruf laesst
+ * die gemerkten Messgruende stehen; "stumm" gilt erst nach bm_speicher_stumm(), fuer einen neuen oder aufgerueckten Speicher ab dem ersten Versuch ('ab'), und nicht, waehrend der LoxBerry hochfaehrt. $seit: Laufzeit des Dienstes in s.
+ * Rueckgabe: die Zahl der gelegten Anlaesse.
+ */
+function bm_ansage_alarm($nr, $name, array $e, array $cfg, $seit = null, $zeit = null)
+{
+    $zeit = $zeit === null ? time() : (int) $zeit;
+    if ($seit === null) { $seit = max(-1, $zeit - (int) $_SERVER['REQUEST_TIME']); }
     $d = bm_paths()['datadir'];
     if (!is_dir($d)) { return 0; }
     $f = $d . '/ansage_alarm.json';
-    $erst = !is_file($f);
-    $m = $erst ? array() : json_decode((string) @file_get_contents($f), true);
-    if (!is_array($m)) { $m = array(); }
+    $m = json_decode(meld_merker_lesen($f), true);
+    $davor = is_array($m) ? $m : array();
     $k = (string) (int) $nr;
-    $alt = (isset($m[$k]) && is_array($m[$k])) ? $m[$k] : array();
+    $alle = array();     // 0: noch kein Lauf
+    foreach (array_values((array) $cfg['geraete']) as $i => $g) {
+        $x = bm_meld_kennung($g);
+        $alle[$x] = 0;
+        if ($i + 1 === (int) $nr) { $k = $x; }
+        if (isset($m[$i + 1])) { $m[$x] = $m[$i + 1]; }     // unter der Nummer: Merker einer frueheren Fassung
+    }
+    $alle += array($k => 0);
+    $m = is_array($m) ? array_intersect_key($m, $alle) : $alle;
+    $neu = !isset($m[$k]);
+    $erst = !$neu && !is_array($m[$k]);
+    $alt = $neu || $erst ? array() : $m[$k];
+    if (isset($alt['nr']) && $alt['nr'] !== (int) $nr) { $neu = true; }     // aufgerueckt: ok_ts gehoert noch dem frueheren Speicher dieser Nummer
     $jetzt = bm_ansage_arten($e, $cfg);
-    $legen = array();
-    if (!$erst && bm_ansage_anlass_an('alarm', $cfg)) {
-        foreach ($jetzt as $art => $dringend) {
-            if (empty($alt[$art])) {
-                $legen[] = array('schluessel' => 'alarm|' . $k . '|' . $art, 'text' => bm_ansage_satz($art, $name, $e, $cfg), 'dringend' => $dringend);
-            }
+    if (empty($e['ok'])) {
+        $l = gesund_laufzeit();
+        $ok = isset($e['ok_ts']) ? (int) $e['ok_ts'] : 0;
+        if ($ok > $zeit) { $ok = 0; $neu = true; }     // Uhr zurueckgestellt: die Frist laeuft ab jetzt
+        $ab = isset($alt['ab']) ? min($zeit, (int) $alt['ab']) : ($neu ? $zeit : 0);
+        $stumm = $erst || !empty($alt['stumm']) || (!meld_anlauf(0, GESUND_HOCHFAHREN, $zeit, $l >= 0 ? $l : null)
+            && bm_speicher_stumm(max($ab, $ok), $cfg, $seit, $zeit));
+        $jetzt = array_diff_key($alt, array('stumm' => 1, 'ab' => 1)) + ($stumm ? array('stumm' => 1) : ($ab > 0 ? array('ab' => $ab) : array()));
+    } else {
+        foreach (bm_ansage_ohne_wert($e) as $art) {
+            if (!empty($alt[$art])) { $jetzt[$art] = 1; }
         }
     }
-    $m[$k] = array_fill_keys(array_keys($jetzt), 1);
-    if ($erst || $alt != $m[$k]) { @file_put_contents($f, (string) json_encode($m)); @chmod($f, 0600); }
+    $legen = array();
+    $will = bm_ansage_anlass_an('alarm', $cfg);
+    $an = !$erst && $will;
+    $arten = array('stumm' => false, 'drift' => false, 'fehler' => true, 'warnung' => false, 'warm' => true, 'kalt' => false);
+    foreach (array_keys(array_diff_key($davor, $m)) as $x) {
+        foreach ($arten as $art => $u) { bm_meld_nachholen('alarm|' . $x . '|' . $art, 0, $zeit); }
+    }
+    foreach ($arten as $art => $dringend) {
+        $s = 'alarm|' . $k . '|' . $art;
+        $stand = $an && isset($jetzt[$art]) ? (empty($alt[$art]) ? 2 : 1) : 0;
+        $weg = bm_meld_nachholen($s, $stand, $zeit);
+        if ($stand === 2 || $weg !== '') {
+            $legen[] = array('schluessel' => $s, 'text' => bm_ansage_satz($art, $name, $e, $cfg), 'dringend' => $dringend) + ($weg !== '' ? array('weg' => $weg) : array());
+        }
+    }
+    $m[$k] = array('nr' => (int) $nr) + ($will ? $jetzt : array());
+    if ($erst || $alt != $m[$k] || count($m) !== count($davor)) { meld_merker_schreiben($f, json_encode($m), 0600); }
     if ($legen) {
         bm_ansage_token_pflegen($cfg);
         bm_ansage_legen($legen);
     }
     return count($legen);
+}
+
+/** Kein Speicher mehr eingetragen: vergessen, was gemeldet ist. Der naechste eingetragene spricht gleich ('[]'), anders als der allererste (''). */
+function bm_ansage_alarm_leer(array $cfg)
+{
+    $p = bm_paths();
+    $f = $p['datadir'] . '/ansage_alarm.json';
+    if ($cfg['geraete'] || in_array(meld_merker_lesen($f), array('', '[]'), true)) { return; }
+    if (bm_konfig_taugt((string) @file_get_contents($p['config']))) { meld_merker_schreiben($f, '[]', 0600); }     // eine kaputte Datei liest sich ebenfalls leer
+}
+
+/** Fiel eine Stoerung in die Sperre und haelt sie an: die Wege, auf denen sie jetzt noch einmal zu legen ist (meld_nachholen()). */
+function bm_meld_nachholen($s, $stand, $jetzt)
+{
+    if (!function_exists('meld_nachholen')) { return ''; }
+    $d = bm_paths()['datadir'];
+    return meld_nachholen($s, $stand, $jetzt, $d, function () use ($d, $s) {
+        $c = bm_ansage_cfg();
+        $a = (string) strtok($s, '|:');
+        return array('block' => bm_meld_block($c), 'm' => bm_meld_block($c)['sperre_min'], 'a' => bm_ansage_regeln($c)['sperre_min'], 'ordner' => $d,
+            'ansage' => bm_ansage_anlass_sprache($a, $c) && ansage_hoerbar(bm_tts($c), bm_ansage_regeln($c), bm_ansage_k()));
+    });
 }
 
 /** Aus dem Dienst: Ausgleichsladen zu Ende ($satz: SATZ_AUSGLEICH_ENDE oder _ABBRUCH). */
@@ -8698,6 +8828,8 @@ function bm_wache_anwenden($nr, $von, $evcc_weg, $aktion, $ruecknahme, $watt, $q
                     : 'nicht abgewiesen (Sperren aus).')),
                 60 * (int) $w['wache_fenster_min']);
         }
+    } else {
+        bm_wache_lb_runde(bm_wache_runde_datei($nr), false, array(), time());
     }
     if (!$abweisen) {
         return array(false, $zusatz, '');
@@ -9305,7 +9437,7 @@ function bm_spotladen_lesen()
 
 function bm_ausgleich_lesen()
 {
-    $d = bm_json_lesen(bm_paths()['datadir'] . '/ausgleich.json');
+    $d = json_decode(meld_merker_lesen(bm_paths()['datadir'] . '/ausgleich.json'), true);
     return is_array($d) ? $d : array();
 }
 
@@ -9382,7 +9514,6 @@ function bm_soll_verwerfen($nr)
         return array(0, sprintf(bm_t('EINST.VERWERFEN_FEHL'), $nr));
     }
     @unlink(bm_paths()['datadir'] . '/nachhol_geraet' . $nr . '.json');
-    @unlink(bm_paths()['datadir'] . '/zwang_gemeldet_geraet' . $nr . '.json');
     $text = sprintf(bm_t('EINST.VERWERFEN_LOG'), $nr, bm_text_sauber($inhalt, 300));
     bm_log($text);
     $skript = dirname(dirname(__DIR__)) . '/bin/bm_notify.php';
@@ -9458,13 +9589,14 @@ function bm_gesund_lage()
         $b[] = gesund_b_dienst(bm_dienst_soll() === 1 || bm_start_gescheitert(), $laeuft);
         $l = bm_loxone();
         $stumm = array();
+        $seit = gesund_dateialter($p['datadir'] . '/dienst.pid');
         foreach ($geraete as $n => $g) {
             $e = isset($l['geraete'][$n]) && is_array($l['geraete'][$n]) ? $l['geraete'][$n] : array();
             $a = isset($e['ok_ts']) && (int) $e['ok_ts'] > 0 ? max(0, time() - (int) $e['ok_ts']) : -1;
             if ($a >= 0 && ($jung < 0 || $a < $jung)) {
                 $jung = $a;
             }
-            if ($a < 0 || $a > bm_ok_grenze($cfg)) {
+            if (bm_speicher_stumm($a < 0 ? 0 : (int) $e['ok_ts'], $cfg, $seit)) {
                 $stumm[] = $g['name'];
             }
             if ($laeuft) {
@@ -9472,10 +9604,9 @@ function bm_gesund_lage()
             }
         }
         if ($laeuft) {
-            $seit = gesund_dateialter($p['datadir'] . '/dienst.pid');
             $alt = gesund_b_alter('ABRUF', $jung, bm_waechter_grenze($cfg), null, $seit);
             $b[] = $alt;
-            if ($alt === null && ($seit < 0 || $seit > bm_ok_grenze($cfg))) {
+            if ($alt === null) {
                 $b[] = gesund_b_stumm($stumm);
             }
             $b[] = bm_gesund_waechter();
