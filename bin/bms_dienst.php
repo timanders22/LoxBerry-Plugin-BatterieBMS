@@ -222,6 +222,34 @@ function bm_modbus_auswerten(array $regs, array $pr)
 }
 
 /**
+ * Zellen und Temperaturfuehler je Modul nach der Bauart: eine HVS hat 32 Zellen und 12 Fuehler (6 Worte) je Modul,
+ * eine HVM 16 und 8 (Vorgabe des Profils). $regs sind die Register des Statusabrufs.
+ *
+ * Bauart: oberes Byte von 0x0011 (0 HVL, 1 HVM, 2 HVS), so lesen ioBroker.bydhvs (main.js decodePacket2) und
+ * redpomodoro/byd_battery_box (update_ext_info_data). Die 2 steht dort auch fuer LVS, deshalb zaehlt sie nur mit der
+ * Seriennummer eines Hochvoltspeichers (P03 oder E0P3). Beleg fuer Byte und Zellzahl ist der Mitschnitt in
+ * ioBroker.bydhvs, lib/constants.js: 0x0010 = 0x0312 (2 Module), 0x0011 = 0x0201, 211,60 V bei 3,30 V je Zelle =
+ * 64 Zellen. Alles andere und ein eigenes Profil mit anderer Aufteilung bleibt unveraendert.
+ */
+function bm_byd_bauart(array $z, array $regs)
+{
+    $sn = '';
+    for ($i = 0; $i < 2; $i++) {
+        $w = isset($regs[$i]) ? (int) $regs[$i] : 0;
+        $sn .= chr(($w >> 8) & 0xFF) . chr($w & 0xFF);
+    }
+    if (!isset($regs[0x0010], $regs[0x0011]) || (((int) $regs[0x0011] >> 8) & 0xFF) !== 2
+        || (strncmp($sn, 'P03', 3) !== 0 && $sn !== 'E0P3')
+        || (int) $z['zellen_je_modul'] !== 16 || (int) $z['temp_je_modul'] !== 4) {
+        return $z;
+    }
+    $z['zellen_je_modul'] = 32;
+    $z['temp_je_modul'] = 6;
+    $z['module'] = (int) $regs[0x0010] & 0x0F;
+    return $z;
+}
+
+/**
  * Zelldaten der BYD-BCU holen.
  *
  * Ablauf laut Quelle: [BMS-Index, 0x8100] nach 0x0550 schreiben, dann 0x0551
@@ -297,7 +325,16 @@ function bm_zellen_byd(array $g, array $pr, $tmo, $bmsIndex = 1)
     $modulzahl = 0;
     // Wie viele Module tatsaechlich bestueckt sind, sagt Register 0x0010;
     // hier wird nur gelesen, was auch angekommen ist.
-    while (isset($daten[$ab + $modulzahl * $jeModul + $jeModul - 1]) && $modulzahl < 8) {
+    // Eine Abfrage traegt hoechstens 128 Zellen (8 Module zu 16, 4 Module zu 32); dahinter stehen die Temperaturen.
+    $hoechstens = min(8, (int) floor(128 / max(1, $jeModul)));
+    if (!empty($z['module'])) {
+        if ((int) $z['module'] > $hoechstens) {
+            $hinweis .= ($hinweis !== '' ? ' | ' : '') . 'Der Turm hat ' . (int) $z['module'] . ' Module, die Abfrage '
+                . 'traegt nur die Zellen der ersten ' . $hoechstens . ' - die uebrigen fehlen in der Zellansicht.';
+        }
+        $hoechstens = min($hoechstens, (int) $z['module']);
+    }
+    while (isset($daten[$ab + $modulzahl * $jeModul + $jeModul - 1]) && $modulzahl < $hoechstens) {
         $modulzahl++;
     }
     for ($m = 0; $m < $modulzahl; $m++) {
@@ -406,8 +443,9 @@ function bm_byd_turmwerte(array $daten, array $z)
  * Liefert ein Turm dieselben Zellspannungen wie Turm 1, steht das als Hinweis im Protokoll - dann antwortet
  * die BCU vermutlich nicht auf diesen Index.
  */
-function bm_zellen_byd_alle(array $g, array $pr, $tmo)
+function bm_zellen_byd_alle(array $g, array $pr, $tmo, array $regs = array())
 {
+    $pr['zellen'] = bm_byd_bauart($pr['zellen'], $regs);
     $n = isset($g['tuerme']) ? max(1, min(BM_TUERME_HOECHSTENS, (int) $g['tuerme'])) : 1;
     if ($n < 2) {
         $erg = bm_zellen_byd($g, $pr, $tmo);
@@ -418,6 +456,7 @@ function bm_zellen_byd_alle(array $g, array $pr, $tmo)
     $tuerme = array();
     $hinweise = array();
     $erste = null;
+    $nr = 0;        // zuletzt vergebene Modulnummer
     for ($t = 1; $t <= $n; $t++) {
         if (isset($GLOBALS['bm_laeuft']) && !$GLOBALS['bm_laeuft']) {
             return array('_fehler' => 'Der Dienst haelt an - Zellabruf nach Turm ' . ($t - 1) . ' von ' . $n
@@ -431,11 +470,11 @@ function bm_zellen_byd_alle(array $g, array $pr, $tmo)
             $hinweise[] = 'Turm ' . $t . ': ' . $erg['_hinweis'];
         }
         $zellen = array();
-        $von = count($alle) + 1;
+        $von = $nr + 1;
         $uzmax = array();
         $uzmin = array();
         foreach ((array) $erg['module'] as $md) {
-            $alle[count($alle) + 1] = $md;
+            $alle[++$nr] = $md;
             $zellen[] = isset($md['zellen']) ? $md['zellen'] : array();
             if (isset($md['uzmax'], $md['uzmin'])) {
                 $uzmax[] = (int) $md['uzmax'];
@@ -451,8 +490,8 @@ function bm_zellen_byd_alle(array $g, array $pr, $tmo)
         $tuerme[$t] = array(
             'index'  => $t,
             'von'    => $von,
-            'bis'    => count($alle),
-            'module' => count($alle) - $von + 1,
+            'bis'    => $nr,
+            'module' => $nr - $von + 1,
             'soc'    => isset($erg['turm']['soc']) ? $erg['turm']['soc'] : null,
             'soh'    => isset($erg['turm']['soh']) ? $erg['turm']['soh'] : null,
             // 0.9.50 (Issue #5): Energie geladen und entladen des Turms in kWh
@@ -460,6 +499,10 @@ function bm_zellen_byd_alle(array $g, array $pr, $tmo)
             'eentladen' => isset($erg['turm']['eentladen']) ? $erg['turm']['eentladen'] : null,
             'uzdiff' => ($uzmax && $uzmin) ? max($uzmax) - min($uzmin) : null,
         );
+        // Module, deren Zellen die Abfrage nicht traegt, behalten ihre Nummer: der naechste Turm beginnt dahinter.
+        if (!empty($pr['zellen']['module'])) {
+            $nr = max($nr, $von - 1 + (int) $pr['zellen']['module']);
+        }
     }
     $aus = array('module' => $alle, 'tuerme' => $tuerme);
     if ($hinweise) {
@@ -1389,7 +1432,7 @@ function bm_durchlauf(&$letzteZellen, array &$ausfall = array())
                  * fehlen beide Schluessel - das Abbild sieht aus wie bis 0.9.47. */
                 $bm_tz = (isset($g['tuerme']) && (int) $g['tuerme'] >= 2) ? (int) $g['tuerme'] : 0;
                 if ($kannZellen && $faellig) {
-                    $zellen = bm_zellen_byd_alle($g, $pr, $tmo);
+                    $zellen = bm_zellen_byd_alle($g, $pr, $tmo, isset($erg['regs']) ? (array) $erg['regs'] : array());
                     $letzteZellen[$nr] = time();
                     if (isset($zellen['_fehler'])) {
                         bm_log_gebremst('zellen' . $nr, $g['name'] . ' - Zelldaten: '
@@ -3255,6 +3298,25 @@ function bm_selbsttest()
               . ' % (25.6/91.0); 0xFFFF ergibt ' . var_export($bm_tw2['soc'], true) . ' (NULL); 1001 ergibt '
               . var_export($bm_tw3['soc'], true) . ' (NULL)';
     if (!$bm_twok) {
+        $fehler++;
+    }
+
+    /* Zellen je Modul nach der Bauart: nur eine HVS (oberes Byte von 0x0011 = 2, Seriennummer P03 oder E0P3) hat 32 Zellen
+     * und 6 Worte Temperatur. Das untere Byte (hier 1 und 2) ist die Betriebsart und darf nicht zaehlen. */
+    $bm_ba = array();
+    foreach (array('HVS' => array('P03', 0x0201), 'HVS E0P3' => array('E0P3', 0x0200), 'HVM' => array('P03', 0x0102),
+                   'LVS' => array('P02', 0x0201), 'ohne Register' => array('', null)) as $bm_bn => $bm_bw) {
+        $bm_br = ($bm_bw[1] === null) ? array() : array(0x0010 => 0x0312, 0x0011 => $bm_bw[1]);
+        foreach (str_split(str_pad($bm_bw[0], 4, 'T'), 2) as $bm_bi => $bm_b2) {
+            $bm_br[$bm_bi] = ord($bm_b2[0]) * 256 + ord($bm_b2[1]);
+        }
+        $bm_bz = bm_byd_bauart($bm_zp, $bm_br);
+        $bm_ba[] = $bm_bn . ' ' . $bm_bz['zellen_je_modul'] . '/' . $bm_bz['temp_je_modul'];
+    }
+    $bm_ba = implode(', ', $bm_ba);
+    $bm_baok = $bm_ba === 'HVS 32/6, HVS E0P3 32/6, HVM 16/4, LVS 16/4, ohne Register 16/4';
+    $zeilen[] = ($bm_baok ? '[OK]   ' : '[FEHL] ') . 'BYD-Zellen und Temperaturworte je Modul nach der Bauart: ' . $bm_ba;
+    if (!$bm_baok) {
         $fehler++;
     }
 
